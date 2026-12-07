@@ -54,6 +54,7 @@ struct SettingsWindow {
     void reveal(HMONITOR mon = nullptr, int targetPage = -1);
     void selectPage(int p);
     void refreshLiveViews();
+    void onSystemThemeChanged();
     void render();
     void syncTokenEditVisibility();
     void handleClick(POINT pt);

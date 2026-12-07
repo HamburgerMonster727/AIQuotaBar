@@ -186,6 +186,14 @@ void SettingsWindow::refreshLiveViews() {
     if (page == 3 || page == 0) render();
 }
 
+void SettingsWindow::onSystemThemeChanged() {
+    if (!window || !IsWindowVisible(window)) return;
+    if (draft.themeMode == "system") {
+        backdrop = configureBackdrop(window, draft.effectiveDark());
+        render();
+    }
+}
+
 void SettingsWindow::syncTokenEditVisibility() {
     if (!tokenEdit) return;
     if (page == 6) {
@@ -241,7 +249,8 @@ void SettingsWindow::render() {
     bool dark = draft.effectiveDark();
     const auto &pal = glassPalette(dark);
     hits.clear();
-    canvas = std::make_unique<Surface>(W, H);
+    if (!canvas || canvas->width != W || canvas->height != H)
+        canvas = std::make_unique<Surface>(W, H);
     Graphics g(canvas->bitmap.get());
     paintBackdrop(g, pal, backdrop);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -367,7 +376,7 @@ void SettingsWindow::render() {
         drawUiText(g, themeLbl + L"  ▾", tr, pxf(12), pal.ink, false, true);
         addHit(IdTheme, tr, 2);
 
-        drawDropdownRow(IdCombo, L"任务栏组合形态", L"与悬浮卡「拆分条 / 合并一条」按钮双向同步。",
+        drawDropdownRow(IdCombo, L"任务栏组合形态", L"与悬浮卡「拆分 / 合并」按钮双向同步。",
                         draft.merged ? L"合体一条（AGY | CDX | DSH）" : L"拆分为独立条（可互换）");
         drawDropdownRow(IdStyle, L"任务栏额度样式", L"共 7 种原生样式，同时作用于 AGY 与 CDX。", StyleNames[draft.styleIndex()]);
         drawSliderRow(IdScaleSlider, L"任务栏显示大小", L"60% – 140% 缩放，过大时自动适配 Win11 任务栏高度。",
@@ -476,7 +485,7 @@ void SettingsWindow::render() {
         drawToggleRow(IdNotifyOnlyUsed, L"仅曾消耗过才发重置提醒", L"满额空转周期不弹窗打扰；切号时自动静默重建基线。", draft.notifyOnlyIfUsed);
         drawToggleRow(IdNotifyLow5h, L"5 小时额度剩余 ≤ 20% 预警", L"Gemini / Claude / Codex 各自独立触发，每周期仅弹 1 次。", draft.notifyLow5h);
         drawToggleRow(IdNotifyLow7d, L"每周额度剩余 ≤ 10% 耗尽预警", L"Gemini / Claude / Codex 各自独立触发，每周期仅弹 1 次。", draft.notifyLow7d);
-        drawToggleRow(IdNotifyCardAdd, L"Codex 重置卡新增提醒（每小时监测）", L"每小时检查可用张数，增加时立即弹出 +N 张提醒。", draft.notifyCardAdded);
+        drawToggleRow(IdNotifyCardAdd, L"Codex 重置卡新增提醒", L"实时监测可用张数，发现新增时立即弹出 +N 张提醒。", draft.notifyCardAdded);
         drawToggleRow(IdNotifyCardTmr, L"Codex 重置卡明天到期提醒", L"按本地自然日历差 1 天判定，无需精确到 24 小时。", draft.notifyCardTomorrow);
         drawToggleRow(IdNotifyCard1h, L"Codex 重置卡 1 小时内过期紧急提醒", L"距离最近到期时间不足 60 分钟时发最终提醒。", draft.notifyCardOneHour);
     }
@@ -1099,6 +1108,16 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case WM_SIZE:
             self->render();
             return 0;
+        case WM_DPICHANGED: {
+            self->dpi = HIWORD(wp);
+            if (auto *sug = reinterpret_cast<const RECT *>(lp)) {
+                SetWindowPos(h, nullptr, sug->left, sug->top,
+                             sug->right - sug->left, sug->bottom - sug->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            self->render();
+            return 0;
+        }
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT) {
                 SetCursor(LoadCursorW(nullptr, self->hoverId > 0 ? IDC_HAND : IDC_ARROW));

@@ -193,12 +193,14 @@ void TaskbarOverlay::finishDrag(bool cancel) {
 
 void TaskbarOverlay::render() {
     if (!window) return;
-    Surface surf(std::max(1, layout.width), std::max(1, layout.height));
-    paintBarWidget(surf, kind, app->settings, app->agy, app->cdx, app->dsh,
+    int w = std::max(1, layout.width), h = std::max(1, layout.height);
+    if (!surface || surface->width != w || surface->height != h)
+        surface = std::make_unique<Surface>(w, h);
+    paintBarWidget(*surface, kind, app->settings, app->agy, app->cdx, app->dsh,
                    app->anim, int64_t(GetTickCount64()), monitor.dpi, hover);
     POINT pos{visualX, y};
     if (host) ScreenToClient(host, &pos);
-    surf.present(window, pos.x, pos.y, false);
+    surface->present(window, pos.x, pos.y, false);
 }
 
 void TaskbarOverlay::tick(int64_t nowMs) {
@@ -290,17 +292,18 @@ FlyoutController::~FlyoutController() {
 
 void FlyoutController::showFor(TaskbarOverlay *ov) {
     if (!window || !ov) return;
+    bool wasVisible = visible;
     focusedKind = ov->kind;
     anchorMonitor = ov->monitor;
     GetWindowRect(ov->window, &anchorRect);
     hoverTarget = 0;
     lastInsideAt = GetTickCount64();
     visible = true;
-    refreshLayoutAndPaint();
+    refreshLayoutAndPaint(!wasVisible);
     ShowWindow(window, SW_SHOWNOACTIVATE);
 }
 
-void FlyoutController::refreshLayoutAndPaint() {
+void FlyoutController::refreshLayoutAndPaint(bool forceBackdrop) {
     if (!window || !visible) return;
     auto metrics = measureFlyout(focusedKind, app->settings, app->agy, app->cdx, app->dsh,
                                  showGuardToast, anchorMonitor.dpi);
@@ -313,10 +316,20 @@ void FlyoutController::refreshLayoutAndPaint() {
     if (top < anchorMonitor.bounds.top + margin)
         top = anchorRect.bottom + int(8 * anchorMonitor.dpi / 96.0);
 
-    backdrop = configureBackdrop(window, app->settings.effectiveDark());
-    SetWindowPos(window, HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE);
+    bool curDark = app->settings.effectiveDark();
+    if (forceBackdrop || !lastBackdropDark || *lastBackdropDark != curDark) {
+        backdrop = configureBackdrop(window, curDark);
+        lastBackdropDark = curDark;
+    }
 
-    surface = std::make_unique<Surface>(w, h);
+    RECT curR{};
+    if (!GetWindowRect(window, &curR) || curR.left != left || curR.top != top ||
+        (curR.right - curR.left) != w || (curR.bottom - curR.top) != h) {
+        SetWindowPos(window, HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE);
+    }
+
+    if (!surface || surface->width != w || surface->height != h)
+        surface = std::make_unique<Surface>(w, h);
     paintFlyout(*surface, backdrop, focusedKind, app->settings, app->agy, app->cdx, app->dsh,
                 showGuardToast, dshScroll, hoverTarget, anchorMonitor.dpi, hits);
     InvalidateRect(window, nullptr, FALSE);
@@ -365,6 +378,7 @@ void FlyoutController::handleHover(POINT pt) {
     else if (PtInRect(&hits.chipDsh, pt)) next = 3;
     else if (PtInRect(&hits.mergeSplitBtn, pt)) next = 4;
     else if (PtInRect(&hits.dshDetailBtn, pt)) next = 5;
+    else if (PtInRect(&hits.refreshBtn, pt)) next = 6;
     if (next != hoverTarget) {
         hoverTarget = next;
         refreshLayoutAndPaint();
@@ -409,6 +423,10 @@ void FlyoutController::handleClick(POINT pt) {
     }
     if (PtInRect(&hits.dshDetailBtn, pt)) {
         app->toggleDshDetailFromFlyout();
+        return;
+    }
+    if (PtInRect(&hits.refreshBtn, pt)) {
+        app->refreshAll(true);
         return;
     }
 }
@@ -645,6 +663,14 @@ void Application::layoutOverlays(TaskbarOverlay *moving, bool animate) {
 }
 
 void Application::checkTaskbars() {
+    int64_t nowUtc = utcNow();
+    if (lastHeartbeatUtc > 0 && nowUtc - lastHeartbeatUtc >= 600) {
+        lastHeartbeatUtc = nowUtc;
+        onSystemWake();
+    } else {
+        lastHeartbeatUtc = nowUtc;
+    }
+
     if (!trayAdded && GetTickCount64() >= trayRetryAt) addTrayIcon();
     HMONITOR fs = settings.hideFullscreen ? foregroundFullscreenMonitor() : nullptr;
     bool fsChanged = (fs != fullscreenMon);
@@ -657,8 +683,10 @@ void Application::checkTaskbars() {
             return;
         }
     }
-    if (fsChanged && flyout && fs && flyout->anchorMonitor.handle == fs) flyout->hide();
-    layoutOverlays();
+    if (fsChanged) {
+        if (flyout && fs && flyout->anchorMonitor.handle == fs) flyout->hide();
+        layoutOverlays();
+    }
 }
 
 void Application::refreshAll(bool immediate) {
@@ -723,7 +751,32 @@ void Application::openSettings(HMONITOR mon, int page) {
 }
 
 void Application::fireToasts(const std::vector<ToastEvent> &events) {
-    for (const auto &ev : events) sendWin11Toast(controller, 1, ev);
+    if (events.empty()) return;
+    bool wasEmpty = toastQueue.empty();
+    for (const auto &ev : events) toastQueue.push_back(ev);
+    if (wasEmpty) {
+        flushToastQueue();
+    }
+}
+
+void Application::flushToastQueue() {
+    if (toastQueue.empty()) {
+        KillTimer(controller, 11);
+        return;
+    }
+    ToastEvent ev = std::move(toastQueue.front());
+    toastQueue.pop_front();
+    sendWin11Toast(controller, 1, ev);
+    if (!toastQueue.empty()) {
+        SetTimer(controller, 11, 2200, nullptr);
+    } else {
+        KillTimer(controller, 11);
+    }
+}
+
+void Application::onSystemWake() {
+    notifier.rebaselineOnWake();
+    refreshAll(true);
 }
 
 void Application::sendTestToast() {
@@ -977,7 +1030,17 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
         case MsgAgyUpdate: {
             std::unique_ptr<AgyState> st(reinterpret_cast<AgyState *>(lp));
             if (st) {
-                self->agy = *st;
+                bool valid = st->error.empty() && (st->gemini5h || st->gemini7d || st->claude5h || st->claude7d);
+                if (valid) {
+                    bool sameAcc = self->agy.accountKey.empty() || st->accountKey == self->agy.accountKey;
+                    if (!st->aiCredits && sameAcc && self->agy.aiCredits)
+                        st->aiCredits = self->agy.aiCredits;
+                    self->agy = *st;
+                } else if (self->agy.updatedAt > 0) {
+                    self->agy.error = st->error;
+                } else {
+                    self->agy = *st;
+                }
                 self->history.observeAgy(self->agy);
                 self->anim.observe(self->agy, self->cdx, self->settings.pref().animate, int64_t(GetTickCount64()));
                 self->fireToasts(self->notifier.observeAgy(self->agy, self->settings));
@@ -990,7 +1053,12 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
         case MsgCodexUpdate: {
             std::unique_ptr<CodexState> st(reinterpret_cast<CodexState *>(lp));
             if (st) {
-                self->cdx = *st;
+                bool valid = st->error.empty() && (st->hour || st->week);
+                if (valid || self->cdx.updatedAt == 0) {
+                    self->cdx = *st;
+                } else {
+                    self->cdx.error = st->error;
+                }
                 self->history.observeCodex(self->cdx);
                 self->anim.observe(self->agy, self->cdx, self->settings.pref().animate, int64_t(GetTickCount64()));
                 self->fireToasts(self->notifier.observeCodex(self->cdx, self->settings));
@@ -1003,7 +1071,12 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
         case MsgDeepSeekUpdate: {
             std::unique_ptr<DeepSeekState> st(reinterpret_cast<DeepSeekState *>(lp));
             if (st) {
-                self->dsh = *st;
+                bool valid = st->balanceError.empty() && (!st->balances.empty() || st->balanceAt > 0);
+                if (valid || self->dsh.balanceAt == 0) {
+                    self->dsh = *st;
+                } else {
+                    self->dsh.balanceError = st->balanceError;
+                }
                 self->layoutOverlays();
                 for (auto &o : self->overlays) o->render();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
@@ -1030,10 +1103,17 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
         }
         case WM_TIMER:
             if (wp == 10) self->checkTaskbars();
+            else if (wp == 11) self->flushToastQueue();
             return 0;
+        case WM_POWERBROADCAST:
+            if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)
+                self->onSystemWake();
+            return TRUE;
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
             self->rebuildOverlays();
+            if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint(true);
+            if (self->settingsWin) self->settingsWin->onSystemThemeChanged();
             return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);

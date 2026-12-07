@@ -727,8 +727,8 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
 
     // Merge / Split button on right with crisp GDI+ vector icon
     bool canSplit = activeCnt >= 2;
-    std::wstring msLabel = !canSplit ? L"拆分" : (s.merged ? L"拆分条" : L"合并一条");
-    float msW = px(canSplit ? (s.merged ? 82 : 94) : 54);
+    std::wstring msLabel = !canSplit ? L"拆分" : (s.merged ? L"拆分" : L"合并");
+    float msW = px(canSplit ? 68 : 50);
     RectF msR(W - pad - msW, y, msW, chipH);
     Color msFill = !canSplit ? (dark ? Color(12, 255, 255, 255) : Color(12, 15, 23, 42))
                              : (hoverTarget == 4 ? pal.active : (dark ? pal.hover : pal.card));
@@ -1031,12 +1031,22 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         y += cardH + px(8);
     }
 
-    // Footer
+    // Footer: [↻ 刷新] on far left + timestamp + settings hint on far right
     g.DrawLine(&sepPen, pad, H - px(30), W - pad, H - px(30));
+    float rfW = px(52);
+    RectF rfR(pad, H - px(25.5), rfW, px(17));
+    drawPanel(g, rfR, px(4), hoverTarget == 6 ? pal.active : (dark ? pal.hover : pal.card), pal.border);
+    drawUiText(g, L"↻ 刷新", rfR, px(10.5), hoverTarget == 6 ? pal.ink : pal.secondary, hoverTarget == 6, true);
+    hits.refreshBtn = {LONG(rfR.X), LONG(rfR.Y), LONG(rfR.GetRight()), LONG(rfR.GetBottom())};
+
     int64_t latestTs = std::max({agy.updatedAt, cdx.updatedAt, dsh.balanceAt});
     std::wstring upd = latestTs > 0 ? L"更新 " + formatLocalTime(latestTs, false) : L"等待数据刷新";
-    drawUiText(g, upd, RectF(pad, H - px(26), W * 0.55f, px(18)), px(10.5), pal.muted, false, false);
-    drawUiText(g, L"右键打开设置", RectF(W * 0.55f, H - px(26), W * 0.45f - pad, px(18)), px(10.5), pal.muted, false, false, true);
+    float updX = rfR.GetRight() + px(8);
+    float rightHintW = px(82);
+    drawUiText(g, upd, RectF(updX, H - px(26), std::max(1.f, W - pad - rightHintW - updX), px(18)),
+               px(10.5), pal.muted, false, false);
+    drawUiText(g, L"右键打开设置", RectF(W - pad - rightHintW, H - px(26), rightHintW, px(18)),
+               px(10.5), pal.muted, false, false, true);
 }
 
 } // namespace aqb

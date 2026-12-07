@@ -1,5 +1,6 @@
 #pragma once
 #include "core.hpp"
+#include <deque>
 #include "deepseek.hpp"
 #include "providers.hpp"
 #include "history_notify.hpp"
@@ -27,6 +28,7 @@ struct TaskbarOverlay {
     int64_t slideStart = -1;
     POINT dragStart{}, dragOrigin{};
     std::map<TaskbarOverlay *, int> peerOrigins;
+    std::unique_ptr<Surface> surface;
 
     TaskbarOverlay(Application *a, const MonitorInfoEx &m, BarKind k);
     ~TaskbarOverlay();
@@ -57,6 +59,7 @@ struct FlyoutController {
     int hoverTarget = 0;
     int dshScroll = 0;
     bool visible = false;
+    std::optional<bool> lastBackdropDark;
     bool showGuardToast = false;
     ULONGLONG guardToastUntil = 0;
     ULONGLONG lastInsideAt = 0;
@@ -65,7 +68,7 @@ struct FlyoutController {
     ~FlyoutController();
 
     void showFor(TaskbarOverlay *ov);
-    void refreshLayoutAndPaint();
+    void refreshLayoutAndPaint(bool forceBackdrop = false);
     void hide();
     void tick();
     void handleClick(POINT clientPt);
@@ -96,6 +99,8 @@ struct Application {
     std::unique_ptr<SettingsWindow> settingsWin;
     std::vector<TaskbarSpace> taskbarSpaces;
     HMONITOR fullscreenMon = nullptr;
+    std::deque<ToastEvent> toastQueue;
+    int64_t lastHeartbeatUtc = utcNow();
 
     std::mutex mu;
     std::condition_variable cv;
@@ -125,6 +130,8 @@ struct Application {
     void toggleDshDetailFromFlyout();
     void openSettings(HMONITOR mon = nullptr, int page = -1);
     void fireToasts(const std::vector<ToastEvent> &events);
+    void flushToastQueue();
+    void onSystemWake();
     void sendTestToast();
     void portableUninstall();
 

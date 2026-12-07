@@ -129,11 +129,11 @@ int runSelfTests(std::ostream &out) {
         c1.resetCards = {1, t0 + 86400 * 5, true};
         check(ne.observeCodex(c1, s, t0).empty(), "Codex baseline silent");
 
-        // 1 hour later: +1 new reset card, nearest expires tomorrow (calendar day diff == 1)
+        // Real-time +1 new reset card (30s later!) + nearest expires tomorrow (calendar day diff == 1)
         CodexState c2 = c1;
-        c2.resetCards = {2, t0 + 3600 + 86400, true};
-        auto ce1 = ne.observeCodex(c2, s, t0 + 3600);
-        check(ce1.size() == 2, "Codex hourly +1 card gain & tomorrow expiry both fire");
+        c2.resetCards = {2, t0 + 30 + 86400, true};
+        auto ce1 = ne.observeCodex(c2, s, t0 + 30);
+        check(ce1.size() == 2, "Codex real-time +1 card gain & tomorrow expiry both fire immediately");
 
         // 45 minutes before expiry -> 1h urgent alert!
         CodexState c3 = c2;

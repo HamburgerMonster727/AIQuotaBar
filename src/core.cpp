@@ -435,10 +435,50 @@ HWND taskbarWindowForMonitor(HMONITOR monitor) {
     return nullptr;
 }
 
+static bool isScreenshotOrShellOverlay(HWND window) {
+    LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    // Transient capture overlays almost always set WS_EX_TOOLWINDOW or topmost layered capture
+    if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+    if ((ex & WS_EX_TOPMOST) != 0 && (ex & WS_EX_LAYERED) != 0) return true;
+
+    wchar_t cls[128]{};
+    if (GetClassNameW(window, cls, 128) > 0) {
+        std::wstring c(cls);
+        if (c == L"Progman" || c == L"WorkerW" || c == L"Shell_TrayWnd" ||
+            c == L"Shell_SecondaryTrayWnd" || c == L"ScreenClippingHost" ||
+            c == L"ApplicationManager_ImmersiveShellWindow")
+            return true;
+    }
+
+    DWORD pid = 0;
+    if (GetWindowThreadProcessId(window, &pid) && pid) {
+        HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (hp) {
+            wchar_t path[MAX_PATH]{};
+            DWORD sz = MAX_PATH;
+            bool match = false;
+            if (QueryFullProcessImageNameW(hp, 0, path, &sz)) {
+                std::string base = lowerA(utf8(fs::path(path).filename().wstring()));
+                if (base == "screenclippinghost.exe" || base == "snippingtool.exe" ||
+                    base == "snipaste.exe" || base == "pixpin.exe" ||
+                    base == "sharex.exe" || base == "flameshot.exe" ||
+                    base == "fscapture.exe" || base == "wechat.exe" ||
+                    base == "weixin.exe" || base == "wechatappex.exe" ||
+                    base == "qq.exe" || base == "wxwork.exe" || base == "dingtalk.exe")
+                    match = true;
+            }
+            CloseHandle(hp);
+            if (match) return true;
+        }
+    }
+    return false;
+}
+
 HMONITOR fullscreenMonitorForWindow(HWND window) {
     if (!window || window == GetDesktopWindow() || window == GetShellWindow() ||
         !IsWindowVisible(window) || IsIconic(window))
         return nullptr;
+    if (isScreenshotOrShellOverlay(window)) return nullptr;
     if (IsZoomed(window) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
         return nullptr;
     DWORD cloaked = 0;

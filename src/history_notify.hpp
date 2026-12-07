@@ -56,10 +56,9 @@ class NotificationEngine {
     std::string cdxAccount_;
     std::map<std::string, WindowTrack> tracks_;
 
-    // Codex reset card tracking
+    // Codex reset card tracking (real-time gain + tomorrow/1h expiry)
     bool cardBaselineReady_ = false;
     int cardBaselineCount_ = 0;
-    int64_t lastCardHourlyCheck_ = 0;
     std::string tomorrowAlertedKey_;
     std::string oneHourAlertedKey_;
 
@@ -69,6 +68,7 @@ class NotificationEngine {
                      bool onlyIfUsed, int64_t now, std::vector<ToastEvent> &out);
 
 public:
+    void rebaselineOnWake();
     std::vector<ToastEvent> observeAgy(const AgyState &a, const Settings &s, int64_t now = utcNow());
     std::vector<ToastEvent> observeCodex(const CodexState &c, const Settings &s, int64_t now = utcNow());
 };

@@ -147,6 +147,10 @@ void QuotaHistory::seedMock(int64_t now) {
 // NotificationEngine (strictly independent per-model, per-window notifications)
 // ============================================================================
 
+void NotificationEngine::rebaselineOnWake() {
+    tracks_.clear();
+}
+
 void NotificationEngine::resetPrefix(const std::string &prefix) {
     for (auto it = tracks_.begin(); it != tracks_.end();) {
         if (it->first.rfind(prefix, 0) == 0) it = tracks_.erase(it);
@@ -264,26 +268,21 @@ std::vector<ToastEvent> NotificationEngine::observeCodex(const CodexState &c, co
     checkWindow("cdx_7d", L"Codex", false, c.week,
                 en && s.notifyCodexReset, en && s.notifyLow7d, s.notifyOnlyIfUsed, now, out);
 
-    // Codex Reset Card notifications
+    // Codex Reset Card notifications (real-time detection on every refresh)
     const auto &rc = c.resetCards;
     if (!cardBaselineReady_) {
         cardBaselineReady_ = true;
         cardBaselineCount_ = rc.availableCount;
-        lastCardHourlyCheck_ = now;
-    } else if (now - lastCardHourlyCheck_ >= 3600) {
-        // Hourly check for reset card count increase!
-        lastCardHourlyCheck_ = now;
-        if (rc.availableCount > cardBaselineCount_) {
-            int delta = rc.availableCount - cardBaselineCount_;
-            if (en && s.notifyCardAdded) {
-                ToastEvent ev;
-                ev.tag = "codex_card_gain";
-                ev.title = L"Codex · 收到新重置卡（+" + std::to_wstring(delta) + L" 张）";
-                ev.body = L"当前可用重置卡共 " + std::to_wstring(rc.availableCount) + L" 张";
-                if (rc.hasExpiryField && rc.nearestExpiresAt > 0)
-                    ev.body += L" · 最近到期 " + formatLocalTime(rc.nearestExpiresAt, true).substr(0, 5);
-                out.push_back(std::move(ev));
-            }
+    } else if (rc.availableCount > cardBaselineCount_) {
+        int delta = rc.availableCount - cardBaselineCount_;
+        if (en && s.notifyCardAdded) {
+            ToastEvent ev;
+            ev.tag = "codex_card_gain";
+            ev.title = L"Codex · 收到新重置卡（+" + std::to_wstring(delta) + L" 张）";
+            ev.body = L"当前可用重置卡共 " + std::to_wstring(rc.availableCount) + L" 张";
+            if (rc.hasExpiryField && rc.nearestExpiresAt > 0)
+                ev.body += L" · 最近到期 " + formatLocalTime(rc.nearestExpiresAt, true).substr(0, 5);
+            out.push_back(std::move(ev));
         }
         cardBaselineCount_ = rc.availableCount;
     } else if (rc.availableCount < cardBaselineCount_) {

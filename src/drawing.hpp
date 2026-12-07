@@ -63,6 +63,7 @@ struct FlyoutHitMap {
     RECT mergeSplitBtn{};
     RECT dshDetailBtn{};
     RECT dshScrollArea{};
+    RECT refreshBtn{};
     int dshMaxScroll = 0;
 };
 

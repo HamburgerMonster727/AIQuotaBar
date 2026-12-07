@@ -1,6 +1,7 @@
 #pragma once
 #include "core.hpp"
 #include "deepseek.hpp"
+#include "mimo.hpp"
 
 namespace aqb {
 
@@ -35,11 +36,14 @@ public:
     void seedMock(int64_t now = utcNow());
 };
 
+enum class ToastIconKind { App, DeepSeek, MiMo };
+
 struct ToastEvent {
     std::wstring title;
     std::wstring body;
-    std::string tag; // e.g. "gemini_5h_reset", "codex_card_gain"
+    std::string tag; // e.g. "gemini_5h_reset", "codex_card_gain", "dsh_low_balance"
     bool urgent = false;
+    ToastIconKind icon = ToastIconKind::App;
 };
 
 class NotificationEngine {
@@ -51,10 +55,17 @@ class NotificationEngine {
         int64_t lowAlertedReset = -1;
         int64_t resetAlertedReset = -1;
     };
+    struct BalanceTrack {
+        bool lowAlerted = false;
+        bool zeroAlerted = false;
+        double lastThreshold = -1.0;
+    };
 
     std::string agyAccount_;
     std::string cdxAccount_;
     std::map<std::string, WindowTrack> tracks_;
+    BalanceTrack dshBalance_;
+    BalanceTrack mimoBalance_;
 
     // Codex reset card tracking (real-time gain + tomorrow/1h expiry)
     bool cardBaselineReady_ = false;
@@ -71,6 +82,8 @@ public:
     void rebaselineOnWake();
     std::vector<ToastEvent> observeAgy(const AgyState &a, const Settings &s, int64_t now = utcNow());
     std::vector<ToastEvent> observeCodex(const CodexState &c, const Settings &s, int64_t now = utcNow());
+    std::vector<ToastEvent> observeDeepSeek(const DeepSeekState &d, const Settings &s, int64_t now = utcNow());
+    std::vector<ToastEvent> observeMiMo(const MiMoState &m, const Settings &s, int64_t now = utcNow());
 };
 
 // Native Windows 11 Notification Center delivery

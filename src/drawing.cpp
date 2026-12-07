@@ -181,9 +181,19 @@ void drawUiText(Graphics &g, const std::wstring &text, RectF area, float size, C
     }
 }
 
+static float measureTightText(Graphics &g, const std::wstring &text, float size, bool bold, bool cjk) {
+    FontFamily en(L"Segoe UI"), zh(L"Microsoft YaHei UI");
+    Font font(cjk ? &zh : &en, size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+    StringFormat fmt(StringFormat::GenericTypographic());
+    fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    RectF m;
+    g.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &fmt, &m);
+    return m.Width;
+}
+
 static void drawTightNumber(Graphics &g, const std::wstring &text, RectF area, float size, Color c,
-                            bool bold, bool centered) {
-    FontFamily en(L"Segoe UI");
+                            bool bold, bool centered, bool cjk = false) {
+    FontFamily en(L"Segoe UI"), zh(L"Microsoft YaHei UI");
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     SolidBrush br(c);
     StringFormat fmt(StringFormat::GenericTypographic());
@@ -192,10 +202,10 @@ static void drawTightNumber(Graphics &g, const std::wstring &text, RectF area, f
     fmt.SetAlignment(centered ? StringAlignmentCenter : StringAlignmentNear);
     fmt.SetTrimming(StringTrimmingNone);
     for (float sz = size; sz >= 7.f; sz -= 0.5f) {
-        Font font(&en, sz, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+        Font font(cjk ? &zh : &en, sz, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
         RectF m;
         g.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &fmt, &m);
-        if (m.Width <= area.Width || sz <= 7.5f) {
+        if (m.Width <= area.Width + 0.5f || sz <= 7.5f) {
             g.DrawString(text.c_str(), -1, &font, area, &fmt, &br);
             return;
         }
@@ -231,6 +241,9 @@ struct BrandIconCache {
     Bitmap *codexDark = nullptr;
     Bitmap *codexLight = nullptr;
     Bitmap *deepseek = nullptr;
+    Bitmap *mimo = nullptr;
+    Bitmap *scratchBmp = nullptr;
+    Graphics *scratchGr = nullptr;
     bool loaded = false;
 };
 BrandIconCache gBrandIcons;
@@ -266,6 +279,7 @@ void ensureBrandIcons() {
     gBrandIcons.codexDark = loadEmbeddedPng(102);
     gBrandIcons.codexLight = loadEmbeddedPng(103);
     gBrandIcons.deepseek = loadEmbeddedPng(104);
+    gBrandIcons.mimo = loadEmbeddedPng(105);
 }
 
 void drawCachedIcon(Graphics &g, Bitmap *bmp, RectF b, bool active) {
@@ -292,6 +306,9 @@ void releaseBrandIcons() {
     delete gBrandIcons.codexDark; gBrandIcons.codexDark = nullptr;
     delete gBrandIcons.codexLight; gBrandIcons.codexLight = nullptr;
     delete gBrandIcons.deepseek; gBrandIcons.deepseek = nullptr;
+    delete gBrandIcons.mimo; gBrandIcons.mimo = nullptr;
+    delete gBrandIcons.scratchGr; gBrandIcons.scratchGr = nullptr;
+    delete gBrandIcons.scratchBmp; gBrandIcons.scratchBmp = nullptr;
     gBrandIcons.loaded = false;
 }
 
@@ -308,6 +325,11 @@ void drawCodexGlyph(Graphics &g, RectF b, bool active, bool lightBg) {
 void drawDeepSeekGlyph(Graphics &g, RectF b, bool active, bool /*lightBg*/) {
     ensureBrandIcons();
     drawCachedIcon(g, gBrandIcons.deepseek, b, active);
+}
+
+void drawMiMoGlyph(Graphics &g, RectF b, bool active, bool /*lightBg*/) {
+    ensureBrandIcons();
+    drawCachedIcon(g, gBrandIcons.mimo, b, active);
 }
 
 // ============================================================================
@@ -359,31 +381,46 @@ struct QuotaSlot {
     double progress = 1.0;
 };
 
-static int styleCellWidth(const std::string &style, bool percent) {
-    if (style == "gauges") return percent ? 67 : 55;
-    if (style == "badges") return percent ? 68 : 56;
-    if (style == "outlined") return 34;
-    if (style == "ticks") return percent ? 66 : 54;
-    if (style == "side") return percent ? 48 : 38;
-    return percent ? 46 : 36; // underline, plain
+static Graphics &measureScratchGraphics() {
+    if (!gBrandIcons.scratchBmp) {
+        gBrandIcons.scratchBmp = new Bitmap(4, 4, PixelFormat32bppPARGB);
+        gBrandIcons.scratchGr = new Graphics(gBrandIcons.scratchBmp);
+        gBrandIcons.scratchGr->SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    }
+    return *gBrandIcons.scratchGr;
+}
+
+static float measureSlotActualWidth(Graphics &g, const std::string &style, const std::wstring &numStr, float sc) {
+    if (style == "outlined") return 28.f * sc;
+    float numW = std::ceil(measureTightText(g, numStr, 13.5f * sc, true, false)) + 1.5f * sc;
+    if (style == "badges") return 20.5f * sc + 4.5f * sc + numW;
+    if (style == "ticks") return 19.f * sc + 3.5f * sc + numW;
+    if (style == "gauges") return 19.5f * sc + 4.5f * sc + numW;
+    if (style == "side") return 3.f * sc + 4.f * sc + numW;
+    return std::max(24.f * sc, numW); // underline, plain
 }
 
 static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot> &slots,
                            const Settings &s, bool light, bool stale) {
     if (slots.empty()) return;
     float sc = area.Height / 30.f;
-    float cellW = area.Width / float(slots.size());
+    float slotGap = 7.f * sc;
     const auto &pref = s.pref();
     Color track = light ? Color(255, 190, 198, 210) : Color(255, 76, 84, 100);
     Color ink = light ? Color(255, 28, 30, 36) : Color(255, 245, 246, 250);
 
+    float curX = area.X;
     for (size_t i = 0; i < slots.size(); ++i) {
+        if (i > 0) curX += slotGap;
         const auto &sl = slots[i];
+        double numProg = (s.style == "plain" && pref.animate) ? sl.progress : 1.0;
+        std::wstring numStr = numberLabel(sl.q, pref.percent, numProg);
+        float w = measureSlotActualWidth(g, s.style, numStr, sc);
         double fill = sl.q ? (pref.remaining ? sl.q->remaining : 100.0) * (pref.animate ? sl.progress : 1.0) : 0.0;
-        RectF cell(area.X + cellW * float(i) + 1.5f * sc, area.Y + 1.f * sc,
-                   cellW - 3.f * sc, area.Height - 2.f * sc);
+        RectF cell(curX, area.Y + 1.f * sc, w, area.Height - 2.f * sc);
         RectF txt = cell;
         Color acc = sl.accent;
+        curX += w;
 
         if (s.style == "gauges") {
             float d = 19.5f * sc;
@@ -397,7 +434,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
                               RectF(ring.X + 3 * sc, ring.Y + 3 * sc, ring.Width - 6 * sc, ring.Height - 6 * sc),
                               9.5f * sc, stale ? acc : ink, true);
             txt = RectF(ring.GetRight() + 4.5f * sc, cell.Y, std::max(1.f, cell.GetRight() - ring.GetRight() - 4.5f * sc), cell.Height);
-            drawTightNumber(g, numberLabel(sl.q, pref.percent), txt, 13.5f * sc, stale ? acc : ink, true, false);
+            drawTightNumber(g, numStr, txt, 13.5f * sc, stale ? acc : ink, true, false);
             continue;
         }
         if (s.style == "outlined") {
@@ -406,7 +443,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
             Pen base(track, 2.f * sc), pen(acc, 2.f * sc);
             g.DrawEllipse(&base, ring);
             if (fill > 0) g.DrawArc(&pen, ring, -90.f, float(fill * 3.6));
-            drawGlyphText(g, numberLabel(sl.q, pref.percent),
+            drawGlyphText(g, numStr,
                           RectF(ring.X + 2.5f * sc, ring.Y + 2.5f * sc, ring.Width - 5 * sc, ring.Height - 5 * sc),
                           10.5f * sc, stale ? acc : ink, true);
             continue;
@@ -415,7 +452,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
             float tagH = 16.f * sc;
             float tagY = cell.Y + (cell.Height - (s.style == "ticks" ? 4.f * sc : 0.f) - tagH) * 0.5f;
             float tagW = (s.style == "badges" ? 20.5f : 19.f) * sc;
-            RectF tag(cell.X + 0.5f * sc, tagY, tagW, tagH);
+            RectF tag(cell.X, tagY, tagW, tagH);
             if (s.style == "badges") {
                 GraphicsPath gp;
                 roundPath(gp, tag, 3.5f * sc);
@@ -439,49 +476,73 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
                 float fh = std::max(2.f * sc, bar.Height * float(fill / 100.0));
                 fillRound(g, RectF(bar.X, bar.GetBottom() - fh, bar.Width, fh), 1.5f * sc, acc);
             }
-            txt = RectF(bar.GetRight() + 4.f * sc, cell.Y, cell.GetRight() - bar.GetRight() - 4.f * sc, cell.Height);
+            txt = RectF(bar.GetRight() + 4.f * sc, cell.Y, std::max(1.f, cell.GetRight() - bar.GetRight() - 4.f * sc), cell.Height);
         }
 
-        double numProg = (s.style == "plain" && pref.animate) ? sl.progress : 1.0;
         Color numCol = (stale || s.style == "plain") ? acc : ink;
-        drawTightNumber(g, numberLabel(sl.q, pref.percent, numProg), txt, 13.5f * sc, numCol, true,
+        drawTightNumber(g, numStr, txt, 13.5f * sc, numCol, true,
                         s.style == "underline" || s.style == "plain");
     }
 }
 
-static int measurePieceWidth(BarKind piece, const Settings &s, const AgyState & /*agy*/,
-                             const CodexState &cdx, const DeepSeekState &dsh, double scale) {
-    if (piece == BarKind::DeepSeek) {
-        int iconW = (s.showBrandIcons && s.dshShowIcon) ? int(std::lround(22 * scale)) : 0;
-        auto cur = dsh.currency();
-        auto bcur = dsh.billingCurrency();
-        std::wstring v1 = moneyLabel(dsh.primaryBalance(), cur);
-        std::wstring v2 = moneyLabel(dsh.todayCost(bcur), bcur);
-        int labelColW = int(std::lround(38 * scale));
-        int valColW = int(std::lround(std::max(v1.size(), v2.size()) * 8.2 * scale)) + int(std::lround(10 * scale));
-        return iconW + labelColW + std::max(int(std::lround(52 * scale)), valColW);
+static float measurePieceWidthF(Graphics &g, BarKind piece, const Settings &s, const AgyState &agy,
+                                const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo, float sc) {
+    if (piece == BarKind::DeepSeek || piece == BarKind::MiMo) {
+        bool showIc = s.showBrandIcons && (piece == BarKind::DeepSeek ? s.dshShowIcon : s.mimoShowIcon);
+        float iconW = showIc ? (16.f + 6.f) * sc : 0.f;
+        std::wstring v1, v2;
+        if (piece == BarKind::DeepSeek) {
+            auto cur = dsh.currency();
+            auto bcur = dsh.billingCurrency();
+            v1 = moneyLabel(dsh.primaryBalance(), cur);
+            v2 = moneyLabel(dsh.todayCost(bcur), bcur);
+        } else {
+            auto cur = mimo.displayCurrency();
+            v1 = moneyLabel(mimo.totalAvailable, cur);
+            v2 = moneyLabel(mimo.todayCost, cur);
+        }
+        float valFontSz = 12.4f * sc;
+        float lblFontSz = 10.6f * sc; // CJK em-square fills ~100% vs Latin digits ~80%, visually matches 12.4px digits
+        float lblW = std::ceil(std::max(measureTightText(g, L"余额", lblFontSz, true, true),
+                                        measureTightText(g, L"今日", lblFontSz, true, true)));
+        float valW = std::ceil(std::max(measureTightText(g, v1, valFontSz, true, false),
+                                        measureTightText(g, v2, valFontSz, true, false))) + 1.5f * sc;
+        return iconW + lblW + 4.f * sc + valW;
     }
-    int slots = 0;
-    if (piece == BarKind::Agy) slots = int(s.agyShow5h) + int(s.agyShow7d);
-    else if (piece == BarKind::Codex) slots = int(s.cdxHourVisible(cdx)) + int(s.cdxWeekVisible(cdx));
-    if (slots == 0) slots = 1;
-    int iconW = s.showBrandIcons ? int(std::lround(22 * scale)) : 0;
-    int cellW = int(std::lround(styleCellWidth(s.style, s.pref().percent) * scale));
-    return iconW + slots * cellW;
+
+    float iconW = s.showBrandIcons ? (16.f + 6.f) * sc : 0.f;
+    bool pct = s.pref().percent;
+    std::vector<std::wstring> nums;
+    if (piece == BarKind::Agy) {
+        if (s.agyShow5h) nums.push_back(numberLabel(agy.gemini5h, pct));
+        if (s.agyShow7d) nums.push_back(numberLabel(agy.gemini7d, pct));
+        if (nums.empty()) nums.push_back(numberLabel(agy.gemini5h, pct));
+    } else {
+        if (s.cdxHourVisible(cdx)) nums.push_back(numberLabel(cdx.hour, pct));
+        if (s.cdxWeekVisible(cdx)) nums.push_back(numberLabel(cdx.week, pct));
+        if (nums.empty()) nums.push_back(numberLabel(cdx.week, pct));
+    }
+    float total = iconW;
+    for (size_t i = 0; i < nums.size(); ++i) {
+        if (i > 0) total += 7.f * sc;
+        total += measureSlotActualWidth(g, s.style, nums[i], sc);
+    }
+    return total;
 }
 
 WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &agy,
-                              const CodexState &cdx, const DeepSeekState &dsh,
+                              const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
                               int dpi, int taskbarHeight) {
     double scale = s.scale * dpi / 96.0;
     int maxH = std::max(24, taskbarHeight - 6);
     int h = std::min(maxH, std::max(26, int(std::lround(32.0 * scale))));
-    double effScale = double(h) / 32.0;
-    int padX = int(std::lround(16.0 * effScale));
-    int divW = int(std::lround(16.0 * effScale));
+    float sc = float(h - 2) / 30.f;
+    float padX = 16.f * sc;  // 8px left + 8px right symmetric outer padding
+    float divW = 19.f * sc;  // 9px left + 1px divider + 9px right symmetric inter-module gap
+    Graphics &mg = measureScratchGraphics();
 
     if (kind != BarKind::Merged) {
-        int w = padX + measurePieceWidth(kind, s, agy, cdx, dsh, effScale);
+        int w = int(std::ceil(padX + measurePieceWidthF(mg, kind, s, agy, cdx, dsh, mimo, sc)));
         return {std::max(36, w), h};
     }
 
@@ -489,18 +550,64 @@ WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &a
     if (s.agyEnabled) active.push_back(BarKind::Agy);
     if (s.cdxEnabled) active.push_back(BarKind::Codex);
     if (s.dshEnabled) active.push_back(BarKind::DeepSeek);
+    if (s.mimoEnabled) active.push_back(BarKind::MiMo);
     if (active.empty()) active.push_back(BarKind::Agy);
 
-    int totalW = padX;
+    float totalW = padX;
     for (size_t i = 0; i < active.size(); ++i) {
         if (i > 0) totalW += divW;
-        totalW += measurePieceWidth(active[i], s, agy, cdx, dsh, effScale);
+        totalW += measurePieceWidthF(mg, active[i], s, agy, cdx, dsh, mimo, sc);
     }
-    return {std::max(44, totalW), h};
+    return {std::max(44, int(std::ceil(totalW))), h};
+}
+
+static float glyphInkCenterY(const FontFamily &fam, float sizePx, bool bold, const wchar_t *sample) {
+    GraphicsPath gp;
+    gp.AddString(sample, -1, &fam, bold ? FontStyleBold : FontStyleRegular, sizePx,
+                 PointF(0, 0), StringFormat::GenericTypographic());
+    RectF ink;
+    gp.GetBounds(&ink);
+    return (ink.Height > 0.5f) ? (ink.Y + ink.Height * 0.5f) : (sizePx * 0.55f);
+}
+
+static void drawInkAlignedText(Graphics &g, const std::wstring &text, float x, float centerY, float maxW,
+                               const FontFamily &fam, float sizePx, Color c, bool bold, float inkMidY) {
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    Font font(&fam, sizePx, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+    SolidBrush br(c);
+    StringFormat fmt(StringFormat::GenericTypographic());
+    fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    fmt.SetAlignment(StringAlignmentNear);
+    fmt.SetLineAlignment(StringAlignmentNear);
+    fmt.SetTrimming(StringTrimmingNone);
+    g.DrawString(text.c_str(), -1, &font, RectF(x, centerY - inkMidY, std::max(1.f, maxW), sizePx * 2.f), &fmt, &br);
+}
+
+static void drawDualMoneyBlock(Graphics &g, float x, RectF area, float sc, bool light,
+                               const std::wstring &valTop, const std::wstring &valBot) {
+    Color ink = light ? Color(255, 18, 22, 30) : Color(255, 250, 252, 255);
+    Color sub = light ? Color(255, 58, 66, 82) : Color(255, 212, 218, 232);
+    float valFontSz = 12.4f * sc;
+    float lblFontSz = 10.6f * sc;
+    FontFamily zh(L"Microsoft YaHei UI"), en(L"Segoe UI");
+    float lblMid = glyphInkCenterY(zh, lblFontSz, true, L"余额今日");
+    float valMid = glyphInkCenterY(en, valFontSz, true, L"¥0123456789.");
+
+    float row1Cy = area.Y + area.Height * 0.27f;
+    float row2Cy = area.Y + area.Height * 0.73f;
+    float labelW = std::ceil(std::max(measureTightText(g, L"余额", lblFontSz, true, true),
+                                      measureTightText(g, L"今日", lblFontSz, true, true)));
+    float valX = x + labelW + 4.f * sc;
+    float valW = std::max(1.f, area.GetRight() - valX);
+
+    drawInkAlignedText(g, L"余额", x, row1Cy, labelW + 2.f, zh, lblFontSz, ink, true, lblMid);
+    drawInkAlignedText(g, valTop, valX, row1Cy, valW + 2.f, en, valFontSz, ink, true, valMid);
+    drawInkAlignedText(g, L"今日", x, row2Cy, labelW + 2.f, zh, lblFontSz, sub, true, lblMid);
+    drawInkAlignedText(g, valBot, valX, row2Cy, valW + 2.f, en, valFontSz, sub, true, valMid);
 }
 
 static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
+                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
                             const SlotAnim &anim, int64_t nowMs, bool light) {
     float sc = area.Height / 30.f;
     float x = area.X;
@@ -513,21 +620,18 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
         }
         auto cur = dsh.currency();
         auto bcur = dsh.billingCurrency();
-        std::wstring valTop = moneyLabel(dsh.primaryBalance(), cur);
-        std::wstring valBot = moneyLabel(dsh.todayCost(bcur), bcur);
-        Color ink = light ? Color(255, 18, 22, 30) : Color(255, 250, 252, 255);
-        Color sub = light ? Color(255, 58, 66, 82) : Color(255, 212, 218, 232);
-        float fontSz = 12.4f * sc;
-        float rowH = area.Height * 0.50f;
-        float measuredLbl = std::max(measureUiText(g, L"余额", fontSz, true), measureUiText(g, L"今日", fontSz, true));
-        float labelW = std::ceil(measuredLbl) + 8.f * sc;
-        float valX = x + labelW + 2.f * sc;
-        float valW = std::max(1.f, area.GetRight() - valX);
-        // Same larger bold font for both rows + dynamically measured label column (never truncates)
-        drawUiText(g, L"余额", RectF(x, area.Y, labelW, rowH), fontSz, ink, true, false);
-        drawUiText(g, valTop, RectF(valX, area.Y, valW, rowH), fontSz, ink, true, false);
-        drawUiText(g, L"今日", RectF(x, area.Y + rowH, labelW, rowH), fontSz, sub, true, false);
-        drawUiText(g, valBot, RectF(valX, area.Y + rowH, valW, rowH), fontSz, sub, true, false);
+        drawDualMoneyBlock(g, x, area, sc, light, moneyLabel(dsh.primaryBalance(), cur), moneyLabel(dsh.todayCost(bcur), bcur));
+        return;
+    }
+
+    if (piece == BarKind::MiMo) {
+        if (s.showBrandIcons && s.mimoShowIcon) {
+            float gs = 16.f * sc;
+            drawMiMoGlyph(g, RectF(x, area.Y + (area.Height - gs) * 0.5f, gs, gs), true, light);
+            x += gs + 6.f * sc;
+        }
+        auto cur = mimo.displayCurrency();
+        drawDualMoneyBlock(g, x, area, sc, light, moneyLabel(mimo.totalAvailable, cur), moneyLabel(mimo.todayCost, cur));
         return;
     }
 
@@ -562,7 +666,7 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
 }
 
 void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
-                    const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
+                    const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
                     const SlotAnim &anim, int64_t nowMs, int /*dpi*/, bool hover, bool previewMode) {
     Graphics g(surf.bitmap.get());
     g.Clear(Color(1, 0, 0, 0)); // alpha=1 ensures Win32 hit-testing across full widget rect
@@ -586,20 +690,21 @@ void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
     }
 
     auto renderContent = [&](Graphics &tg) {
-        double effScale = double(surf.height) / 32.0;
-        float pad = float(8.0 * effScale);
-        float divW = float(16.0 * effScale);
         float innerH = float(surf.height) - 2.f;
+        float sc = innerH / 30.f;
+        float pad = 8.f * sc;
+        float divW = 19.f * sc; // 9px left + 1px divider + 9px right symmetric spacing
 
         if (kind != BarKind::Merged) {
-            drawSinglePiece(tg, kind, RectF(pad, 1.f, float(surf.width) - 2 * pad, innerH),
-                            s, agy, cdx, dsh, anim, nowMs, lightInk);
+            drawSinglePiece(tg, kind, RectF(pad, 1.f, float(surf.width) - 2.f * pad, innerH),
+                            s, agy, cdx, dsh, mimo, anim, nowMs, lightInk);
             return;
         }
         std::vector<BarKind> active;
         if (s.agyEnabled) active.push_back(BarKind::Agy);
         if (s.cdxEnabled) active.push_back(BarKind::Codex);
         if (s.dshEnabled) active.push_back(BarKind::DeepSeek);
+        if (s.mimoEnabled) active.push_back(BarKind::MiMo);
         if (active.empty()) active.push_back(BarKind::Agy);
 
         float cx = pad;
@@ -610,8 +715,8 @@ void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
                 tg.DrawLine(&divPen, dx, float(surf.height) * 0.22f, dx, float(surf.height) * 0.78f);
                 cx += divW;
             }
-            float pw = float(measurePieceWidth(active[i], s, agy, cdx, dsh, effScale));
-            drawSinglePiece(tg, active[i], RectF(cx, 1.f, pw, innerH), s, agy, cdx, dsh, anim, nowMs, lightInk);
+            float pw = measurePieceWidthF(tg, active[i], s, agy, cdx, dsh, mimo, sc);
+            drawSinglePiece(tg, active[i], RectF(cx, 1.f, pw, innerH), s, agy, cdx, dsh, mimo, anim, nowMs, lightInk);
             cx += pw;
         }
     };
@@ -657,41 +762,83 @@ static void drawProgressBar(Graphics &g, RectF r, double pct, Color track, Color
     }
 }
 
+static int localDetailAreaHeight(bool expanded, bool isTokens, const LocalPlatformStats &stats, int selectedDay,
+                                 bool isAgy, double fScale) {
+    if (!expanded) return 0;
+    auto px = [&](double v) { return int(std::lround(v * fScale)); };
+    if (!isTokens) {
+        // Quota% mode: 2 compact rows for AGY (Gemini/Claude), 1-2 rows for Codex
+        return px(16 + (isAgy ? 54 : 44));
+    }
+    const auto &models = (selectedDay >= 0 && selectedDay < 7)
+        ? stats.days30[size_t(23 + selectedDay)].models
+        : stats.models7;
+    return px(16 + std::min<int>(108, std::max<int>(38, int(models.size()) * 36)));
+}
+
 FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
-                            bool showGuardToast, int dpi) {
+                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                            const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                            const FlyoutViewState &vs, int dpi, int maxWorkHeight) {
     double fScale = std::clamp(s.flyoutScale, 0.7, 1.4) * dpi / 96.0;
     auto px = [&](double v) { return int(std::lround(v * fScale)); };
     bool showAll = (focusedKind == BarKind::Merged);
     bool showAgy = showAll ? s.agyEnabled : (focusedKind == BarKind::Agy);
     bool showCdx = showAll ? s.cdxEnabled : (focusedKind == BarKind::Codex);
     bool showDsh = showAll ? s.dshEnabled : (focusedKind == BarKind::DeepSeek);
+    bool showMimo = showAll ? s.mimoEnabled : (focusedKind == BarKind::MiMo);
 
     int h = px(14 + 34 + 10); // top padding + quick-control strip + divider
-    if (showGuardToast) h += px(28);
+    if (vs.showGuardToast) h += px(28);
 
     if (showAgy) {
         bool hasClaude = agy.claude5h.has_value() || agy.claude7d.has_value();
         int rows = s.flyoutGrid ? (hasClaude ? 2 : 1) : (int(agy.gemini5h.has_value()) + int(agy.gemini7d.has_value()) + int(agy.claude5h.has_value()) + int(agy.claude7d.has_value()));
         rows = std::max(1, rows);
-        h += px(34 + rows * (s.flyoutGrid ? 48 : 34) + 12);
+        int baseH = px(34 + rows * (s.flyoutGrid ? 48 : 34) + 12);
+        if (s.agyShowStats) {
+            bool expanded = (!showAll) || s.agyDetailOpen;
+            bool isTok = (s.agyStatsMetric != "pct");
+            baseH += px(72) + localDetailAreaHeight(expanded, isTok, agyStats, vs.agySelectedDay, true, fScale);
+        }
+        h += baseH;
     }
     if (showCdx) {
         bool hasResetRow = s.cdxShowResetCards && cdx.resetCards.availableCount > 0 && cdx.resetCards.hasExpiryField && cdx.resetCards.nearestExpiresAt > 0;
-        h += px(34 + 48 + (hasResetRow ? 24 : 0) + 12);
+        int baseH = px(34 + 48 + (hasResetRow ? 24 : 0) + 12);
+        if (s.cdxShowStats) {
+            bool expanded = (!showAll) || s.cdxDetailOpen;
+            bool isTok = (s.cdxStatsMetric != "pct");
+            baseH += px(72) + localDetailAreaHeight(expanded, isTok, cdxStats, vs.cdxSelectedDay, false, fScale);
+        }
+        h += baseH;
     }
     if (showDsh) {
         bool expanded = (!showAll) || s.dshDetailOpen;
-        int modelArea = expanded ? px(std::min<int>(108, std::max<int>(44, int(dsh.models.size()) * 36))) : 0;
-        h += px(34 + 30 + 12) + modelArea;
+        const auto &rows = (vs.dshSelectedDay >= 0 && vs.dshSelectedDay < 7) ? dsh.modelsByDay[size_t(vs.dshSelectedDay)] : dsh.models;
+        int modelArea = expanded ? px(16 + std::min<int>(108, std::max<int>(38, int(rows.size()) * 36))) : 0;
+        h += px(34 + 48 + 12) + modelArea;
+    }
+    if (showMimo) {
+        bool expanded = (!showAll) || s.mimoDetailOpen;
+        const auto &rows = (vs.mimoSelectedDay >= 0 && vs.mimoSelectedDay < 7) ? mimo.modelsByDay[size_t(vs.mimoSelectedDay)] : mimo.models;
+        int modelArea = expanded ? px(16 + std::min<int>(108, std::max<int>(38, int(rows.size()) * 36))) : 0;
+        h += px(34 + 48 + 12) + modelArea;
     }
     h += px(28 + 10); // footer + bottom padding
-    return {px(396), std::clamp(h, px(160), px(620))};
+    int maxH = px(900);
+    if (maxWorkHeight > px(240)) maxH = std::min(maxH, maxWorkHeight);
+    return {px(426), std::clamp(h, px(160), maxH)};
 }
 
 void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, const Settings &s,
-                 const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
-                 bool showGuardToast, int dshScroll, int hoverTarget, int dpi, FlyoutHitMap &hits) {
+                 const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                 const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                 const FlyoutViewState &vs, int dpi, FlyoutHitMap &hits) {
+    bool showGuardToast = vs.showGuardToast;
+    int dshScroll = vs.dshScroll, mimoScroll = vs.mimoScroll;
+    int dshSelectedDay = vs.dshSelectedDay, mimoSelectedDay = vs.mimoSelectedDay;
+    int hoverTarget = vs.hoverTarget;
     hits = {};
     Graphics g(surf.bitmap.get());
     bool dark = s.effectiveDark();
@@ -721,9 +868,9 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
     float chipH = px(25);
     float cx = pad;
 
-    auto drawChip = [&](BarKind k, const std::wstring &lbl, bool on, Color accent, int hId, RECT &outRect) {
+    auto drawChip = [&](BarKind k, const std::wstring &lbl, bool on, Color accent, int hId, RECT &outRect, double baseW = 58.0) {
         bool locked = on && singleLeft;
-        float cw = px(locked ? 68 : 58);
+        float cw = px(locked ? (baseW + 8.0) : baseW);
         RectF r(cx, y, cw, chipH);
         Color fill = on ? Color(55, accent.GetR(), accent.GetG(), accent.GetB())
                         : (hoverTarget == hId ? pal.hover : pal.card);
@@ -733,18 +880,20 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         RectF gr(r.X + px(6), r.Y + (r.Height - px(14)) * 0.5f, px(14), px(14));
         if (k == BarKind::Agy) drawAgyGlyph(g, gr, on, !dark);
         else if (k == BarKind::Codex) drawCodexGlyph(g, gr, on, !dark);
-        else drawDeepSeekGlyph(g, gr, on, !dark);
+        else if (k == BarKind::DeepSeek) drawDeepSeekGlyph(g, gr, on, !dark);
+        else drawMiMoGlyph(g, gr, on, !dark);
 
         std::wstring text = lbl + (locked ? L" *" : L"");
-        drawUiText(g, text, RectF(gr.GetRight() + px(4), r.Y, r.GetRight() - gr.GetRight() - px(6), r.Height),
+        drawUiText(g, text, RectF(gr.GetRight() + px(4), r.Y, r.GetRight() - gr.GetRight() - px(5), r.Height),
                    px(11.5), on ? pal.ink : pal.muted, on, false);
         outRect = {LONG(r.X), LONG(r.Y), LONG(r.GetRight()), LONG(r.GetBottom())};
-        cx += cw + px(6);
+        cx += cw + px(5);
     };
 
-    drawChip(BarKind::Agy, L"AGY", s.agyEnabled, Color(255, 96, 165, 250), 1, hits.chipAgy);
-    drawChip(BarKind::Codex, L"CDX", s.cdxEnabled, Color(255, 52, 211, 153), 2, hits.chipCdx);
-    drawChip(BarKind::DeepSeek, L"DSH", s.dshEnabled, Color(255, 56, 189, 248), 3, hits.chipDsh);
+    drawChip(BarKind::Agy, L"AGY", s.agyEnabled, Color(255, 96, 165, 250), 1, hits.chipAgy, 58.0);
+    drawChip(BarKind::Codex, L"CDX", s.cdxEnabled, Color(255, 52, 211, 153), 2, hits.chipCdx, 58.0);
+    drawChip(BarKind::DeepSeek, L"DSH", s.dshEnabled, Color(255, 56, 189, 248), 3, hits.chipDsh, 58.0);
+    drawChip(BarKind::MiMo, L"MiMo", s.mimoEnabled, Color(255, 255, 105, 0), 7, hits.chipMimo, 66.0);
 
     // Merge / Split button on right with crisp GDI+ vector icon
     bool canSplit = activeCnt >= 2;
@@ -801,10 +950,15 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         y += px(28);
     }
 
+    // Clip card body cleanly above the footer divider so cards never overlap footer on small screens
+    auto bodyClip = g.Save();
+    g.SetClip(RectF(0.f, y - px(2), W, std::max(1.f, (H - px(31)) - (y - px(2)))));
+
     bool showAll = (focusedKind == BarKind::Merged);
     bool showAgy = showAll ? s.agyEnabled : (focusedKind == BarKind::Agy);
     bool showCdx = showAll ? s.cdxEnabled : (focusedKind == BarKind::Codex);
     bool showDsh = showAll ? s.dshEnabled : (focusedKind == BarKind::DeepSeek);
+    bool showMimo = showAll ? s.mimoEnabled : (focusedKind == BarKind::MiMo);
     Color trackCol = dark ? Color(44, 255, 255, 255) : Color(36, 15, 23, 42);
     int64_t now = utcNow();
 
@@ -819,13 +973,238 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         drawUiText(g, rst, RectF(box.X, box.Y + px(26), box.Width, px(14)), px(10.5), pal.muted, false, false);
     };
 
+    // Helper for Antigravity & Codex interactive dual-metric 7-day bar chart + detail drawer
+    auto drawLocalStatsSection = [&](RectF card, float startY, bool isAgy, bool isTok, bool expanded,
+                                     const LocalPlatformStats &stats, int selectedDay, int scrollVal,
+                                     int tokBtnId, int pctBtnId, int barBaseId,
+                                     RECT &outTokBtn, RECT &outPctBtn, std::array<RECT, 7> &outBars,
+                                     RECT &outScrollArea, int &outMaxScroll) {
+        float iy = startY;
+        g.DrawLine(&sepPen, card.X + px(10), iy, card.GetRight() - px(10), iy);
+        iy += px(5);
+
+        // Caption + right-aligned [Token | 额度%] segmented toggle
+        float segW = px(92), segH = px(17);
+        RectF segR(card.GetRight() - px(10) - segW, iy, segW, segH);
+        RectF tokR(segR.X, segR.Y, segW * 0.5f, segH);
+        RectF pctR(segR.X + segW * 0.5f, segR.Y, segW * 0.5f, segH);
+        outTokBtn = {LONG(tokR.X), LONG(tokR.Y), LONG(tokR.GetRight()), LONG(tokR.GetBottom())};
+        outPctBtn = {LONG(pctR.X), LONG(pctR.Y), LONG(pctR.GetRight()), LONG(pctR.GetBottom())};
+
+        Color primaryA = isAgy
+            ? (dark ? Color(240, 56, 189, 248) : Color(235, 37, 99, 235))
+            : (isTok ? (dark ? Color(240, 52, 211, 153) : Color(235, 5, 150, 105))
+                     : (dark ? Color(240, 56, 189, 248) : Color(235, 2, 132, 199)));
+        Color primaryB = dark ? Color(240, 251, 191, 36) : Color(235, 234, 88, 12);
+        Color accentTxt = isAgy
+            ? (dark ? Color(255, 125, 211, 252) : Color(255, 29, 78, 216))
+            : (isTok ? (dark ? Color(255, 110, 231, 183) : Color(255, 4, 120, 87))
+                     : (dark ? Color(255, 125, 211, 252) : Color(255, 3, 105, 161)));
+        Color claudeTxt = dark ? Color(255, 252, 211, 77) : Color(255, 194, 65, 12);
+
+        std::wstring capStr = isAgy
+            ? (isTok ? L"近 7 日 Token（蓝=Gemini · 橙=Claude）" : L"近 7 日周额度消耗（蓝=Gemini · 橙=Claude）")
+            : (isTok ? L"近 7 日 Token（~/.codex/sessions）" : L"近 7 日周额度消耗（日志 + 本地采样）");
+        drawUiText(g, capStr, RectF(card.X + px(10), iy, segR.X - card.X - px(14), segH),
+                   px(9.6), pal.muted, false, false);
+
+        drawPanel(g, segR, px(4), dark ? Color(28, 255, 255, 255) : Color(16, 15, 23, 42), pal.border);
+        Color segActiveFill(dark ? 82 : 220, primaryA.GetR(), primaryA.GetG(), primaryA.GetB());
+        Color segActiveTxt = dark ? pal.ink : Color(255, 255, 255, 255);
+        if (isTok) fillRound(g, tokR, px(3.5), segActiveFill);
+        else if (hoverTarget == tokBtnId) fillRound(g, tokR, px(3.5), pal.hover);
+        if (!isTok) fillRound(g, pctR, px(3.5), segActiveFill);
+        else if (hoverTarget == pctBtnId) fillRound(g, pctR, px(3.5), pal.hover);
+        drawUiText(g, L"Token", tokR, px(9.5), isTok ? segActiveTxt : pal.secondary, isTok, true);
+        drawUiText(g, L"额度%", pctR, px(9.5), !isTok ? segActiveTxt : pal.secondary, !isTok, true);
+
+        iy += px(21);
+
+        // 7-day bar chart (indices 23..29 in days30)
+        RectF area(card.X + px(10), iy, card.Width - px(20), px(45));
+        double peak = 0.0001;
+        for (int i = 0; i < 7; ++i) {
+            const auto &b = stats.days30[size_t(23 + i)];
+            double tot = isTok ? double(b.totalTokens) : (b.quota7dA + b.quota7dB);
+            peak = std::max(peak, tot);
+        }
+        float topPad = px(12), botPad = px(13);
+        RectF barR(area.X, area.Y + topPad, area.Width, std::max(px(12), area.Height - topPad - botPad));
+        float gap = px(5);
+        float bw = (barR.Width - gap * 6.f) / 7.f;
+        Color idleCol = dark ? Color(36, 255, 255, 255) : Color(42, 15, 23, 42);
+        Color pastA(dark ? 168 : 175, primaryA.GetR(), primaryA.GetG(), primaryA.GetB());
+        Color pastB(dark ? 175 : 185, primaryB.GetR(), primaryB.GetG(), primaryB.GetB());
+
+        for (int i = 0; i < 7; ++i) {
+            const auto &b = stats.days30[size_t(23 + i)];
+            double valA = isTok ? double(b.groupATokens) : b.quota7dA;
+            double valB = isTok ? double(b.groupBTokens) : b.quota7dB;
+            double tot = valA + valB;
+            bool isToday = (i == 6);
+            bool isSel = (selectedDay == i);
+            bool isHov = (hoverTarget == barBaseId + i);
+            float bx = barR.X + float(i) * (bw + gap);
+            RectF colBox(bx - px(2), area.Y - px(1), bw + px(4), area.Height + px(2));
+            outBars[size_t(i)] = {LONG(colBox.X), LONG(colBox.Y), LONG(colBox.GetRight()), LONG(colBox.GetBottom())};
+
+            if (isSel) {
+                Color selBg(dark ? 38 : 26, primaryA.GetR(), primaryA.GetG(), primaryA.GetB());
+                Color selBd(dark ? 135 : 145, primaryA.GetR(), primaryA.GetG(), primaryA.GetB());
+                drawPanel(g, colBox, px(4), selBg, selBd);
+            } else if (isHov) {
+                fillRound(g, colBox, px(4), pal.hover);
+            }
+
+            float bh = (tot > 0.05)
+                ? std::max(px(3.5), barR.Height * float(tot / peak))
+                : px(2.5);
+            float by = barR.GetBottom() - bh;
+            if (tot <= 0.05) {
+                fillRound(g, RectF(bx, by, bw, bh), 2.f, idleCol);
+            } else if (isAgy && valB > 0.05 && valA > 0.05) {
+                float hB = std::max(px(2.5), bh * float(valB / tot));
+                float hA = std::max(px(2.5), bh - hB);
+                fillRound(g, RectF(bx, barR.GetBottom() - hA, bw, hA), 1.5f, (isToday || isSel) ? primaryA : pastA);
+                fillRound(g, RectF(bx, barR.GetBottom() - hA - hB, bw, hB), 2.f, (isToday || isSel) ? primaryB : pastB);
+            } else if (isAgy && valB > 0.05) {
+                fillRound(g, RectF(bx, by, bw, bh), 2.f, (isToday || isSel) ? primaryB : pastB);
+            } else {
+                fillRound(g, RectF(bx, by, bw, bh), 2.f, (isToday || isSel) ? primaryA : pastA);
+            }
+
+            if (tot > 0.05) {
+                std::wstring topLbl = isTok ? formatTokensCompact(int64_t(std::llround(tot))) : formatQuotaPctCompact(tot);
+                if (!topLbl.empty()) {
+                    drawUiText(g, topLbl, RectF(bx - px(4), by - px(12), bw + px(8), px(11)),
+                               px(9.0), (isToday || isSel) ? accentTxt : pal.secondary, (isToday || isSel), true);
+                }
+            }
+            drawUiText(g, b.label, RectF(bx - px(2), barR.GetBottom() + px(2), bw + px(4), px(11)),
+                       px(9), (isToday || isSel) ? accentTxt : pal.muted, (isToday || isSel), true);
+        }
+
+        if (!expanded) return;
+
+        int detailAreaH = localDetailAreaHeight(true, isTok, stats, selectedDay, isAgy, fScale);
+        if (detailAreaH <= 0) return;
+
+        iy += px(47);
+        g.DrawLine(&sepPen, card.X + px(10), iy, card.GetRight() - px(10), iy);
+        iy += px(4);
+
+        const LocalDayBucket *selBucket = (selectedDay >= 0 && selectedDay < 7)
+            ? &stats.days30[size_t(23 + selectedDay)] : nullptr;
+        std::wstring capTxt;
+        if (selBucket) {
+            if (isTok) {
+                double qSum = selBucket->quota7dA + selBucket->quota7dB;
+                capTxt = selBucket->label + L" Token 明细 · 当日周额度 -" +
+                         std::to_wstring(int(std::lround(qSum))) + L"%（再点同柱回汇总）";
+            } else {
+                capTxt = selBucket->label + L" 额度消耗 · Token " +
+                         formatTokensCompact(selBucket->totalTokens) + L"（再点同柱回汇总）";
+            }
+        } else {
+            capTxt = isTok ? L"近 7 日 Token 汇总（点击上方柱子查看单日）"
+                           : L"近 7 日周额度消耗汇总（点击上方柱子查看单日）";
+        }
+        drawUiText(g, capTxt, RectF(card.X + px(10), iy, card.Width - px(20), px(13)),
+                   px(9.6), selBucket ? accentTxt : pal.muted, selBucket != nullptr, false);
+        iy += px(15);
+
+        RectF listR(card.X + px(10), iy, card.Width - px(20), std::max(px(24), float(detailAreaH) - px(20)));
+        outScrollArea = {LONG(listR.X), LONG(listR.Y), LONG(listR.GetRight()), LONG(listR.GetBottom())};
+
+        if (!isTok) {
+            // Quota% breakdown rows
+            double g7 = 0, c7 = 0, g5 = 0, c5 = 0;
+            int64_t sess = 0, tokSum = 0;
+            if (selBucket) {
+                g7 = selBucket->quota7dA; c7 = selBucket->quota7dB;
+                g5 = selBucket->quota5hA; c5 = selBucket->quota5hB;
+                sess = selBucket->count; tokSum = selBucket->totalTokens;
+            } else {
+                for (int i = 23; i < 30; ++i) {
+                    g7 += stats.days30[size_t(i)].quota7dA;
+                    c7 += stats.days30[size_t(i)].quota7dB;
+                    g5 += stats.days30[size_t(i)].quota5hA;
+                    c5 += stats.days30[size_t(i)].quota5hB;
+                    sess += stats.days30[size_t(i)].count;
+                    tokSum += stats.days30[size_t(i)].totalTokens;
+                }
+            }
+            if (isAgy) {
+                RectF r1(listR.X, listR.Y, listR.Width, px(22));
+                RectF r2(listR.X, listR.Y + px(25), listR.Width, px(22));
+                fillRound(g, r1, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                fillRound(g, r2, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                drawUiText(g, L"Gemini 模型组", RectF(r1.X + px(6), r1.Y, r1.Width * 0.45f, r1.Height), px(10.5), accentTxt, true, false);
+                drawUiText(g, L"周额度 -" + std::to_wstring(int(std::lround(g7))) + L"% · 5h 累计 -" + std::to_wstring(int(std::lround(g5))) + L"%",
+                           RectF(r1.X + r1.Width * 0.40f, r1.Y, r1.Width * 0.60f - px(6), r1.Height), px(10.2), pal.ink, false, false, true);
+                drawUiText(g, L"Claude / GPT 组", RectF(r2.X + px(6), r2.Y, r2.Width * 0.45f, r2.Height), px(10.5), claudeTxt, true, false);
+                drawUiText(g, L"周额度 -" + std::to_wstring(int(std::lround(c7))) + L"% · 5h 累计 -" + std::to_wstring(int(std::lround(c5))) + L"%",
+                           RectF(r2.X + r2.Width * 0.40f, r2.Y, r2.Width * 0.60f - px(6), r2.Height), px(10.2), pal.ink, false, false, true);
+            } else {
+                RectF r1(listR.X, listR.Y, listR.Width, px(36));
+                fillRound(g, r1, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                drawUiText(g, L"Codex 周额度消耗 -" + std::to_wstring(int(std::lround(g7))) + L"%",
+                           RectF(r1.X + px(6), r1.Y + px(2), r1.Width * 0.62f, px(15)), px(10.8), accentTxt, true, false);
+                drawUiText(g, std::to_wstring(sess) + L" 次会话",
+                           RectF(r1.X + r1.Width * 0.62f, r1.Y + px(2), r1.Width * 0.38f - px(6), px(15)), px(10.2), pal.ink, false, false, true);
+                drawUiText(g, L"5 小时窗口累计 -" + std::to_wstring(int(std::lround(g5))) + L"% · 同期 Token " + formatTokensCompact(tokSum),
+                           RectF(r1.X + px(6), r1.Y + px(18), r1.Width - px(12), px(14)), px(10), pal.muted, false, false);
+            }
+            return;
+        }
+
+        const auto &activeModels = selBucket ? selBucket->models : stats.models7;
+        if (activeModels.empty()) {
+            std::wstring emptyMsg = selBucket ? (selBucket->label + L" 当日无本地会话记录") : L"近 7 日暂无本地 Token 记录";
+            drawUiText(g, emptyMsg, listR, px(11), pal.muted, false, true);
+            return;
+        }
+
+        auto saved = g.Save();
+        g.SetClip(listR);
+        float rowH = px(34);
+        int totalContent = int(std::ceil(activeModels.size() * rowH));
+        outMaxScroll = std::max(0, totalContent - int(listR.Height));
+        int clampedScroll = std::clamp(scrollVal, 0, outMaxScroll);
+        float ry = listR.Y - float(clampedScroll);
+        for (const auto &m : activeModels) {
+            if (ry + rowH >= listR.Y && ry <= listR.GetBottom()) {
+                RectF mr(listR.X, ry, listR.Width, rowH - px(4));
+                fillRound(g, mr, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                Color nameCol = (isAgy && m.isClaudeGroup) ? claudeTxt : accentTxt;
+                drawUiText(g, wide(m.name), RectF(mr.X + px(6), mr.Y + px(2), mr.Width * 0.58f, px(14)),
+                           px(10.8), nameCol, true, false);
+                std::wstring rightStat = formatTokensCompact(m.total) + L" · " + std::to_wstring(m.count) +
+                                         (isAgy ? L" 次" : L" 会话");
+                drawUiText(g, rightStat, RectF(mr.X + mr.Width * 0.54f, mr.Y + px(2), mr.Width * 0.46f - px(6), px(14)),
+                           px(10.3), pal.ink, false, false, true);
+                std::wstring subRow = L"新输入 " + formatTokensCompact(m.freshInput) +
+                                      L" / 缓存 " + formatTokensCompact(m.cacheRead) +
+                                      L" / 输出 " + formatTokensCompact(m.output);
+                drawUiText(g, subRow, RectF(mr.X + px(6), mr.Y + px(16), mr.Width - px(12), px(13)),
+                           px(9.8), pal.muted, false, false);
+            }
+            ry += rowH;
+        }
+        g.Restore(saved);
+    };
+
     // =========================================================================
-    // 2. Antigravity Block (Gemini 5h/7d + Claude 5h/7d + AI Credits)
+    // 2. Antigravity Block (Gemini 5h/7d + Claude 5h/7d + AI Credits + Optional 7d Stats)
     // =========================================================================
     if (showAgy) {
         bool hasClaude = agy.claude5h.has_value() || agy.claude7d.has_value();
         int rows = s.flyoutGrid ? (hasClaude ? 2 : 1) : std::max(1, int(agy.gemini5h.has_value()) + int(agy.gemini7d.has_value()) + int(agy.claude5h.has_value()) + int(agy.claude7d.has_value()));
-        float cardH = px(32 + rows * (s.flyoutGrid ? 48 : 34) + 6);
+        bool agyExpanded = s.agyShowStats && ((!showAll) || s.agyDetailOpen);
+        bool agyIsTok = (s.agyStatsMetric != "pct");
+        int agyDetailH = s.agyShowStats ? localDetailAreaHeight(agyExpanded, agyIsTok, agyStats, vs.agySelectedDay, true, fScale) : 0;
+        float baseH = px(32 + rows * (s.flyoutGrid ? 48 : 34) + 6);
+        float cardH = baseH + (s.agyShowStats ? (px(72) + float(agyDetailH)) : 0.f);
         RectF card(pad, y, W - 2 * pad, cardH);
         drawPanel(g, card, px(8), pal.card, pal.border);
 
@@ -851,12 +1230,25 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
             drawPanel(g, badge, px(4), bFill, bEdge);
             drawUiText(g, wide(agyPlan), badge, px(10.5), bTxt, true, true);
         }
-        // Right side: AI Credits pill matching Codex Reset Cards style & following Antigravity plan color
+
+        float rightEdge = card.GetRight() - px(10);
+        if (s.agyShowStats && showAll) {
+            float btnW = px(52);
+            RectF br(rightEdge - btnW, iy, btnW, px(17));
+            Color dFill = hoverTarget == 30 ? pal.active : (dark ? pal.hover : Color(28, 37, 99, 235));
+            Color dEdge = dark ? pal.border : Color(95, 37, 99, 235);
+            drawPanel(g, br, px(4), dFill, dEdge);
+            drawUiText(g, s.agyDetailOpen ? L"收起 ▴" : L"明细 ▾", br, px(10.5),
+                       dark ? Color(255, 125, 211, 252) : Color(255, 29, 78, 216), true, true);
+            hits.agyDetailBtn = {LONG(br.X), LONG(br.Y), LONG(br.GetRight()), LONG(br.GetBottom())};
+            rightEdge = br.X - px(6);
+        }
+        // AI Credits pill matching Codex Reset Cards style & following Antigravity plan color
         if (s.agyShowCredits && agy.aiCredits) {
             int64_t val = std::llround(*agy.aiCredits);
             std::wstring pill = L"Credits " + std::to_wstring(val);
-            float pw = std::max(px(74), measureUiText(g, pill, px(10.5), true) + px(18));
-            RectF pr(card.GetRight() - px(10) - pw, iy, pw, px(17));
+            float pw = std::max(px(68), measureUiText(g, pill, px(10.5), true) + px(16));
+            RectF pr(rightEdge - pw, iy, pw, px(17));
             drawPanel(g, pr, px(4), bFill, bEdge);
             drawUiText(g, pill, pr, px(10.5), bTxt, true, true);
         }
@@ -896,16 +1288,26 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
                 drawRow(L"Claude · 每周", agy.claude7d, cC7);
             }
         }
+        if (s.agyShowStats) {
+            drawLocalStatsSection(card, card.Y + baseH - px(2), true, agyIsTok, agyExpanded,
+                                  agyStats, vs.agySelectedDay, vs.agyScroll, 31, 32, 40,
+                                  hits.agyMetricTokBtn, hits.agyMetricPctBtn, hits.agyBars,
+                                  hits.agyScrollArea, hits.agyMaxScroll);
+        }
         y += cardH + px(8);
     }
 
     // =========================================================================
-    // 3. Codex Block (5h & 7d + Reset Card Count & Nearest Expiry)
+    // 3. Codex Block (5h & 7d + Reset Card Count & Nearest Expiry + Optional 7d Stats)
     // =========================================================================
     if (showCdx) {
         bool hasCards = s.cdxShowResetCards && cdx.resetCards.availableCount > 0;
         bool hasExpiry = hasCards && cdx.resetCards.hasExpiryField && cdx.resetCards.nearestExpiresAt > 0;
-        float cardH = px(32 + 48 + (hasExpiry ? 24 : 0) + 6);
+        bool cdxExpanded = s.cdxShowStats && ((!showAll) || s.cdxDetailOpen);
+        bool cdxIsTok = (s.cdxStatsMetric != "pct");
+        int cdxDetailH = s.cdxShowStats ? localDetailAreaHeight(cdxExpanded, cdxIsTok, cdxStats, vs.cdxSelectedDay, false, fScale) : 0;
+        float baseH = px(32 + 48 + (hasExpiry ? 24 : 0) + 6);
+        float cardH = baseH + (s.cdxShowStats ? (px(72) + float(cdxDetailH)) : 0.f);
         RectF card(pad, y, W - 2 * pad, cardH);
         drawPanel(g, card, px(8), pal.card, pal.border);
 
@@ -919,10 +1321,22 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
             drawUiText(g, cdx.planLabel(), badge, px(10.5),
                        dark ? Color(255, 167, 243, 208) : Color(255, 6, 95, 70), true, true);
         }
+        float rightEdge = card.GetRight() - px(10);
+        if (s.cdxShowStats && showAll) {
+            float btnW = px(52);
+            RectF br(rightEdge - btnW, iy, btnW, px(17));
+            Color dFill = hoverTarget == 50 ? pal.active : (dark ? pal.hover : Color(28, 16, 185, 129));
+            Color dEdge = dark ? pal.border : Color(95, 16, 185, 129);
+            drawPanel(g, br, px(4), dFill, dEdge);
+            drawUiText(g, s.cdxDetailOpen ? L"收起 ▴" : L"明细 ▾", br, px(10.5),
+                       dark ? Color(255, 110, 231, 183) : Color(255, 4, 120, 87), true, true);
+            hits.cdxDetailBtn = {LONG(br.X), LONG(br.Y), LONG(br.GetRight()), LONG(br.GetBottom())};
+            rightEdge = br.X - px(6);
+        }
         if (hasCards) {
             std::wstring pill = L"↻ 重置卡 ×" + std::to_wstring(cdx.resetCards.availableCount);
             float pw = px(82);
-            RectF pr(card.GetRight() - px(10) - pw, iy, pw, px(17));
+            RectF pr(rightEdge - pw, iy, pw, px(17));
             drawPanel(g, pr, px(4), dark ? Color(38, 16, 185, 129) : Color(36, 16, 185, 129),
                       dark ? Color(85, 52, 211, 153) : Color(115, 16, 185, 129));
             drawUiText(g, pill, pr, px(10.5),
@@ -955,16 +1369,71 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
                            px(11), urgent ? pal.warn : pal.secondary, urgent, false, true);
             }
         }
+        if (s.cdxShowStats) {
+            drawLocalStatsSection(card, card.Y + baseH - px(2), false, cdxIsTok, cdxExpanded,
+                                  cdxStats, vs.cdxSelectedDay, vs.cdxScroll, 51, 52, 60,
+                                  hits.cdxMetricTokBtn, hits.cdxMetricPctBtn, hits.cdxBars,
+                                  hits.cdxScrollArea, hits.cdxMaxScroll);
+        }
         y += cardH + px(8);
     }
 
+    // Shared interactive 7-day weekly spend bar chart helper (clickable bars + hover + bar-top amount; 0 hidden)
+    struct BarPoint { std::wstring label; int64_t consumed = 0; };
+    auto drawWeeklyBars = [&](RectF area, const std::vector<BarPoint> &pts, const std::string &cur,
+                              Color barToday, Color barPast, Color txtToday,
+                              int selectedDay, int hoverBaseId, std::array<RECT, 7> &outHits) {
+        int nBars = std::max(1, int(pts.size()));
+        int64_t peak = 1;
+        for (const auto &pt : pts) peak = std::max(peak, pt.consumed);
+        float topPad = px(12);
+        float botPad = px(13);
+        RectF barR(area.X, area.Y + topPad, area.Width, std::max(px(12), area.Height - topPad - botPad));
+        float gap = px(5);
+        float bw = (barR.Width - gap * float(nBars - 1)) / float(nBars);
+        Color idleCol = dark ? Color(36, 255, 255, 255) : Color(42, 15, 23, 42);
+        for (int i = 0; i < int(pts.size()) && i < 7; ++i) {
+            const auto &pt = pts[i];
+            bool isToday = (i == int(pts.size()) - 1);
+            bool isSel = (selectedDay == i);
+            bool isHov = (hoverTarget == hoverBaseId + i);
+            float bx = barR.X + float(i) * (bw + gap);
+            RectF colBox(bx - px(2), area.Y - px(1), bw + px(4), area.Height + px(2));
+            outHits[size_t(i)] = {LONG(colBox.X), LONG(colBox.Y), LONG(colBox.GetRight()), LONG(colBox.GetBottom())};
+
+            if (isSel) {
+                Color selBg(dark ? 38 : 28, barToday.GetR(), barToday.GetG(), barToday.GetB());
+                Color selBd(dark ? 130 : 140, barToday.GetR(), barToday.GetG(), barToday.GetB());
+                drawPanel(g, colBox, px(4), selBg, selBd);
+            } else if (isHov) {
+                fillRound(g, colBox, px(4), pal.hover);
+            }
+
+            float bh = pt.consumed > 0
+                ? std::max(px(3.5), barR.Height * float(double(pt.consumed) / double(peak)))
+                : px(2.5);
+            Color bc = pt.consumed > 0 ? ((isToday || isSel) ? barToday : barPast) : idleCol;
+            float by = barR.GetBottom() - bh;
+            fillRound(g, RectF(bx, by, bw, bh), 2.f, bc);
+            if (pt.consumed > 0) {
+                std::wstring amt = moneyLabel(pt.consumed, cur);
+                drawUiText(g, amt, RectF(bx - px(4), by - px(12), bw + px(8), px(11)),
+                           px(9.2), (isToday || isSel) ? txtToday : pal.secondary, (isToday || isSel), true);
+            }
+            drawUiText(g, pt.label, RectF(bx - px(2), barR.GetBottom() + px(2), bw + px(4), px(11)),
+                       px(9), (isToday || isSel) ? txtToday : pal.muted, (isToday || isSel), true);
+        }
+    };
+
     // =========================================================================
-    // 4. DeepSeek (DSH) Block (Balance + Today + 24h Bars + Scrollable Models)
+    // 4. DeepSeek (DSH) Block (Balance + Today + 7-Day Clickable Bars + Models)
     // =========================================================================
     if (showDsh) {
         bool expanded = (!showAll) || s.dshDetailOpen;
-        int modelAreaH = expanded ? int(px(std::min<int>(108, std::max<int>(44, int(dsh.models.size()) * 36)))) : 0;
-        float cardH = px(34 + 28) + float(modelAreaH) + px(6);
+        const auto &activeModels = (dshSelectedDay >= 0 && dshSelectedDay < 7)
+            ? dsh.modelsByDay[size_t(dshSelectedDay)] : dsh.models;
+        int modelAreaH = expanded ? int(px(16 + std::min<int>(108, std::max<int>(38, int(activeModels.size()) * 36)))) : 0;
+        float cardH = px(34 + 46) + float(modelAreaH) + px(6);
         RectF card(pad, y, W - 2 * pad, cardH);
         drawPanel(g, card, px(8), pal.card, pal.border);
 
@@ -993,42 +1462,58 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
                    px(11), pal.ink, true, false, true);
 
         iy += px(23);
-        if (!dsh.balanceError.empty() && !dsh.balanceAt) {
-            drawUiText(g, dsh.balanceError, RectF(card.X + px(10), iy, card.Width - px(20), px(22)), px(11), pal.warn, false, false);
+        std::vector<BarPoint> dshPts;
+        if (auto it = dsh.daily7.find(bcur); it != dsh.daily7.end() && !it->second.empty()) {
+            for (const auto &d : it->second) dshPts.push_back({d.label, d.consumed});
         } else {
-            // 24-hour spend mini bar chart
-            RectF chartR(card.X + px(10), iy, card.Width - px(20), px(22));
-            std::array<int64_t, 24> hrs{};
-            if (auto it = dsh.hourly.find(bcur); it != dsh.hourly.end()) hrs = it->second;
-            int64_t peak = 1;
-            for (auto v : hrs) peak = std::max(peak, v);
-            float bw = (chartR.Width - 23.f * 2.f) / 24.f;
-            for (int i = 0; i < 24; ++i) {
-                float bh = std::max(px(2.5), chartR.Height * float(double(hrs[i]) / double(peak)));
-                Color bc = hrs[i] > 0 ? (dark ? Color(200, 56, 189, 248) : Color(220, 2, 132, 199))
-                                      : (dark ? Color(36, 255, 255, 255) : Color(42, 15, 23, 42));
-                fillRound(g, RectF(chartR.X + i * (bw + 2.f), chartR.GetBottom() - bh, bw, bh), 1.5f, bc);
+            int64_t bjDay = beijingDay(utcNow());
+            for (int i = 6; i >= 0; --i) {
+                int64_t bjSec = bjDay - int64_t(i) * 86400 + 28800;
+                time_t tt = static_cast<time_t>(bjSec);
+                struct tm ut{}; gmtime_s(&ut, &tt);
+                wchar_t lb[16]{};
+                if (i == 0) wcscpy_s(lb, L"今日");
+                else swprintf_s(lb, L"%02d/%02d", ut.tm_mon + 1, ut.tm_mday);
+                dshPts.push_back({lb, i == 0 ? dsh.todayCost(bcur).value_or(0) : 0});
             }
+        }
+        Color dshAccentTxt = dark ? Color(255, 125, 211, 252) : Color(255, 3, 105, 161);
+        if (!dsh.balanceError.empty() && !dsh.balanceAt) {
+            drawUiText(g, dsh.balanceError, RectF(card.X + px(10), iy, card.Width - px(20), px(36)), px(11), pal.warn, false, false);
+        } else {
+            drawWeeklyBars(RectF(card.X + px(10), iy, card.Width - px(20), px(45)), dshPts, bcur,
+                           dark ? Color(240, 56, 189, 248) : Color(235, 2, 132, 199),
+                           dark ? Color(165, 56, 189, 248) : Color(165, 2, 132, 199),
+                           dshAccentTxt, dshSelectedDay, 10, hits.dshBars);
         }
 
         if (expanded && modelAreaH > 0) {
-            iy += px(28);
+            iy += px(47);
             g.DrawLine(&sepPen, card.X + px(10), iy, card.GetRight() - px(10), iy);
-            iy += px(5);
-            RectF listR(card.X + px(10), iy, card.Width - px(20), float(modelAreaH) - px(6));
+            iy += px(4);
+            std::wstring selLabel = (dshSelectedDay >= 0 && dshSelectedDay < int(dshPts.size())) ? dshPts[size_t(dshSelectedDay)].label : L"";
+            std::wstring capTxt = !selLabel.empty()
+                ? (selLabel + L" 用量明细（再点同柱返回 7 日汇总）")
+                : L"近 7 日汇总（点击上方柱子查看单日）";
+            drawUiText(g, capTxt, RectF(card.X + px(10), iy, card.Width - px(20), px(13)),
+                       px(9.8), !selLabel.empty() ? dshAccentTxt : pal.muted, !selLabel.empty(), false);
+            iy += px(15);
+
+            RectF listR(card.X + px(10), iy, card.Width - px(20), std::max(px(24), float(modelAreaH) - px(20)));
             hits.dshScrollArea = {LONG(listR.X), LONG(listR.Y), LONG(listR.GetRight()), LONG(listR.GetBottom())};
 
-            if (dsh.models.empty()) {
-                drawUiText(g, L"今日暂无模型消耗明细", listR, px(11), pal.muted, false, true);
+            if (activeModels.empty()) {
+                std::wstring emptyMsg = !selLabel.empty() ? (selLabel + L" 当日无消耗记录") : L"近 7 日暂无模型消耗明细";
+                drawUiText(g, emptyMsg, listR, px(11), pal.muted, false, true);
             } else {
                 auto saved = g.Save();
                 g.SetClip(listR);
                 float rowH = px(34);
-                int totalContent = int(std::ceil(dsh.models.size() * rowH));
+                int totalContent = int(std::ceil(activeModels.size() * rowH));
                 hits.dshMaxScroll = std::max(0, totalContent - int(listR.Height));
                 int clampedScroll = std::clamp(dshScroll, 0, hits.dshMaxScroll);
                 float ry = listR.Y - float(clampedScroll);
-                for (const auto &m : dsh.models) {
+                for (const auto &m : activeModels) {
                     if (ry + rowH >= listR.Y && ry <= listR.GetBottom()) {
                         RectF mr(listR.X, ry, listR.Width, rowH - px(4));
                         fillRound(g, mr, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
@@ -1052,6 +1537,106 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         y += cardH + px(8);
     }
 
+    // =========================================================================
+    // 5. Xiaomi MiMo Block (Balance + Today + 7-Day Clickable Bars + Models)
+    // =========================================================================
+    if (showMimo) {
+        bool expanded = (!showAll) || s.mimoDetailOpen;
+        const auto &activeModels = (mimoSelectedDay >= 0 && mimoSelectedDay < 7)
+            ? mimo.modelsByDay[size_t(mimoSelectedDay)] : mimo.models;
+        int modelAreaH = expanded ? int(px(16 + std::min<int>(108, std::max<int>(38, int(activeModels.size()) * 36)))) : 0;
+        float cardH = px(34 + 46) + float(modelAreaH) + px(6);
+        RectF card(pad, y, W - 2 * pad, cardH);
+        drawPanel(g, card, px(8), pal.card, pal.border);
+
+        float iy = card.Y + px(8);
+        drawMiMoGlyph(g, RectF(card.X + px(10), iy + px(0.5), px(15), px(15)), true, !dark);
+        drawUiText(g, L"MiMo", RectF(card.X + px(29), iy, px(54), px(17)), px(12.5), pal.ink, true, false);
+
+        float rightEdge = card.GetRight() - px(10);
+        if (showAll) {
+            float btnW = px(52);
+            RectF br(rightEdge - btnW, iy, btnW, px(17));
+            Color bFill = hoverTarget == 8 ? pal.active : (dark ? Color(36, 255, 105, 0) : Color(28, 255, 105, 0));
+            Color bEdge = dark ? Color(95, 251, 146, 60) : Color(115, 234, 88, 12);
+            drawPanel(g, br, px(4), bFill, bEdge);
+            drawUiText(g, s.mimoDetailOpen ? L"收起 ▴" : L"明细 ▾", br, px(10.5),
+                       dark ? Color(255, 253, 186, 116) : Color(255, 194, 65, 12), true, true);
+            hits.mimoDetailBtn = {LONG(br.X), LONG(br.Y), LONG(br.GetRight()), LONG(br.GetBottom())};
+            rightEdge = br.X - px(8);
+        }
+
+        auto cur = mimo.displayCurrency();
+        std::wstring balStr = L"余额 " + moneyLabel(mimo.totalAvailable, cur) +
+                              L"  今日 " + moneyLabel(mimo.todayCost, cur);
+        drawUiText(g, balStr, RectF(card.X + px(82), iy, std::max(1.f, rightEdge - (card.X + px(82))), px(17)),
+                   px(11), pal.ink, true, false, true);
+
+        iy += px(23);
+        std::vector<BarPoint> mimoPts;
+        for (const auto &pt : mimo.daily7) mimoPts.push_back({pt.label, pt.consumed});
+        Color mimoAccentTxt = dark ? Color(255, 253, 186, 116) : Color(255, 194, 65, 12);
+        if (!mimo.balanceError.empty() && !mimo.balanceAt) {
+            drawUiText(g, mimo.balanceError, RectF(card.X + px(10), iy, card.Width - px(20), px(36)), px(11), pal.warn, false, false);
+        } else {
+            drawWeeklyBars(RectF(card.X + px(10), iy, card.Width - px(20), px(45)), mimoPts, cur,
+                           Color(245, 255, 105, 0),
+                           dark ? Color(175, 251, 146, 60) : Color(175, 234, 88, 12),
+                           mimoAccentTxt, mimoSelectedDay, 20, hits.mimoBars);
+        }
+
+        if (expanded && modelAreaH > 0) {
+            iy += px(47);
+            g.DrawLine(&sepPen, card.X + px(10), iy, card.GetRight() - px(10), iy);
+            iy += px(4);
+            std::wstring selLabel = (mimoSelectedDay >= 0 && mimoSelectedDay < int(mimoPts.size())) ? mimoPts[size_t(mimoSelectedDay)].label : L"";
+            std::wstring capTxt = !selLabel.empty()
+                ? (selLabel + L" 用量明细（再点同柱返回 7 日汇总）")
+                : L"近 7 日汇总（点击上方柱子查看单日）";
+            drawUiText(g, capTxt, RectF(card.X + px(10), iy, card.Width - px(20), px(13)),
+                       px(9.8), !selLabel.empty() ? mimoAccentTxt : pal.muted, !selLabel.empty(), false);
+            iy += px(15);
+
+            RectF listR(card.X + px(10), iy, card.Width - px(20), std::max(px(24), float(modelAreaH) - px(20)));
+            hits.mimoScrollArea = {LONG(listR.X), LONG(listR.Y), LONG(listR.GetRight()), LONG(listR.GetBottom())};
+
+            if (activeModels.empty()) {
+                std::wstring emptyMsg = !selLabel.empty() ? (selLabel + L" 当日无消耗记录") : L"近 7 日暂无模型消耗明细";
+                drawUiText(g, emptyMsg, listR, px(11), pal.muted, false, true);
+            } else {
+                auto saved = g.Save();
+                g.SetClip(listR);
+                float rowH = px(34);
+                int totalContent = int(std::ceil(activeModels.size() * rowH));
+                hits.mimoMaxScroll = std::max(0, totalContent - int(listR.Height));
+                int clampedScroll = std::clamp(mimoScroll, 0, hits.mimoMaxScroll);
+                float ry = listR.Y - float(clampedScroll);
+                for (const auto &m : activeModels) {
+                    if (ry + rowH >= listR.Y && ry <= listR.GetBottom()) {
+                        RectF mr(listR.X, ry, listR.Width, rowH - px(4));
+                        fillRound(g, mr, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                        drawUiText(g, wide(m.name), RectF(mr.X + px(6), mr.Y + px(2), mr.Width * 0.58f, px(14)),
+                                   px(11), dark ? Color(255, 254, 215, 170) : Color(255, 194, 65, 12), true, false);
+                        std::string mcur = m.currency.empty() ? cur : m.currency;
+                        std::wstring rightStat = moneyLabel(m.consumed, mcur) + L" · " + std::to_wstring(m.requests) + L" 次";
+                        drawUiText(g, rightStat, RectF(mr.X + mr.Width * 0.52f, mr.Y + px(2), mr.Width * 0.48f - px(6), px(14)),
+                                   px(10.5), pal.ink, false, false, true);
+                        std::wstring subRow = (m.resourceType == "plugin")
+                            ? L"插件调用"
+                            : (L"缓存命中 " + moneyLabel(m.cacheHit, mcur) + L" / 未命中 " + moneyLabel(m.cacheMiss, mcur));
+                        drawUiText(g, subRow, RectF(mr.X + px(6), mr.Y + px(16), mr.Width - px(12), px(13)),
+                                   px(10), pal.muted, false, false);
+                    }
+                    ry += rowH;
+                }
+                g.Restore(saved);
+            }
+        }
+        y += cardH + px(8);
+    }
+
+    g.Restore(bodyClip);
+
     // Footer: [↻ 刷新] on far left + timestamp + settings hint on far right
     g.DrawLine(&sepPen, pad, H - px(30), W - pad, H - px(30));
     float rfW = px(52);
@@ -1060,7 +1645,7 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
     drawUiText(g, L"↻ 刷新", rfR, px(10.5), hoverTarget == 6 ? pal.ink : pal.secondary, hoverTarget == 6, true);
     hits.refreshBtn = {LONG(rfR.X), LONG(rfR.Y), LONG(rfR.GetRight()), LONG(rfR.GetBottom())};
 
-    int64_t latestTs = std::max({agy.updatedAt, cdx.updatedAt, dsh.balanceAt});
+    int64_t latestTs = std::max({agy.updatedAt, cdx.updatedAt, dsh.balanceAt, mimo.balanceAt});
     std::wstring upd = latestTs > 0 ? L"更新 " + formatLocalTime(latestTs, false) : L"等待数据刷新";
     float updX = rfR.GetRight() + px(8);
     float rightHintW = px(82);

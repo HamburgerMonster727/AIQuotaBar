@@ -11,19 +11,22 @@ static std::string runHiddenProcess(const std::wstring &exe, const std::wstring 
         throw std::runtime_error("Cannot create pipe");
     SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
 
+    HANDLE nulIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     si.hStdOutput = outWrite;
     si.hStdError = outWrite;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdInput = (nulIn && nulIn != INVALID_HANDLE_VALUE) ? nulIn : GetStdHandle(STD_INPUT_HANDLE);
 
     PROCESS_INFORMATION pi{};
     std::wstring cmd = quoteArg(exe) + L" " + args;
+    std::wstring workDir = dataDirectory().wstring(); // Non-git folder so agy -p never spawns git.exe!
     BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                             nullptr, nullptr, &si, &pi);
+                             nullptr, workDir.empty() ? nullptr : workDir.c_str(), &si, &pi);
     CloseHandle(outWrite);
+    if (nulIn && nulIn != INVALID_HANDLE_VALUE) CloseHandle(nulIn);
     if (!ok) {
         CloseHandle(outRead);
         throw std::runtime_error("Cannot launch process");
@@ -321,24 +324,24 @@ bool configureAgyStatusLineHook(bool enable, std::wstring *errorOut) {
         if (parsed.is_object()) cfg = parsed;
     }
 
-    fs::path hookScript = dataDirectory() / L"statusline-bridge.cmd";
+    // Remove legacy .cmd bridge that spawned cmd.exe + powershell.exe (caused black console flashes)
+    fs::path legacyScript = dataDirectory() / L"statusline-bridge.cmd";
+    fs::remove(legacyScript, ec);
+
     if (enable) {
-        std::ofstream sh(hookScript, std::ios::trunc);
-        auto outFile = (dataDirectory() / L"live-state.json").wstring();
-        sh << "@echo off\r\n"
-           << "powershell -NoProfile -Command \"$in=[Console]::In.ReadToEnd(); if($in){[IO.File]::WriteAllText('"
-           << utf8(outFile) << "',$in,[Text.Encoding]::UTF8)}\" 2>nul\r\n";
-        sh.close();
+        // Point directly to our own -mwindows GUI binary (physically cannot spawn a console window!)
+        std::wstring sinkCmd = quoteArg(executablePath().wstring()) + L" --statusline-sink";
         cfg["statusLine"] = {
             {"type", "command"},
-            {"command", utf8(hookScript.wstring())},
+            {"command", utf8(sinkCmd)},
             {"enabled", true},
             {"stack_with_default", true}
         };
     } else {
         if (cfg.contains("statusLine") && cfg["statusLine"].is_object()) {
             auto cmd = cfg["statusLine"].value("command", std::string());
-            if (cmd.find("statusline-bridge.cmd") != std::string::npos)
+            if (cmd.find("statusline-bridge.cmd") != std::string::npos ||
+                cmd.find("--statusline-sink") != std::string::npos)
                 cfg.erase("statusLine");
         }
     }
@@ -406,7 +409,8 @@ AgyState readAntigravityQuota(const Settings &settings, std::atomic<bool> &stop,
         if (fetchCredits && settings.agyShowCredits && !stop) {
             try {
                 std::string credOut = runHiddenProcess(exe.wstring(),
-                    L"-p \"/credits\" --output-format json --print-timeout 10s", stop, 12000);
+                    L"-p \"/credits\" --output-format json --print-timeout 10s --settings \"{\\\"statusLine\\\":{\\\"enabled\\\":false},\\\"hooks\\\":{}}\"",
+                    stop, 12000);
                 auto cj = extractLastJsonObject(credOut);
                 if (!cj.is_null()) parseAgyCreditsJson(cj, res);
             } catch (...) {}

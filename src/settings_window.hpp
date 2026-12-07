@@ -7,16 +7,22 @@ struct SettingsWindow {
     Application *app = nullptr;
     HWND window = nullptr;
     HWND tokenEdit = nullptr;
+    HWND mimoKeyEdit = nullptr;
+    HWND dshThreshEdit = nullptr;
+    HWND mimoThreshEdit = nullptr;
+    RECT dshThreshRect{};
+    RECT mimoThreshRect{};
     HFONT editFont = nullptr;
     HBRUSH editBrush = nullptr;
     BackdropMode backdrop = BackdropMode::Solid;
     MonitorInfoEx monitor;
     int dpi = 96;
-    int page = 0; // 0:外观 1:常规 2:通知 3:趋势图表 4:AGY 5:CDX 6:DSH 7:高级
+    int page = 0; // 0:外观 1:常规 2:通知 3:数据统计 4:AGY 5:CDX 6:DSH 7:MiMo 8:高级
     int scrollY = 0;
     int maxScroll = 0;
     bool startupDraft = false;
     bool clearDshCred = false;
+    bool clearMimoCred = false;
     Settings draft;
 
     // Interactive states
@@ -24,18 +30,21 @@ struct SettingsWindow {
     int activeSlider = 0; // 1:scale 2:bgOpacity 3:iconOpacity
     int64_t animPreviewStart = -1;
 
-    // Trends chart interactive states
-    int trendSeries = 0; // 0:All 1:Gemini 2:Claude 3:Codex 4:DeepSeek
-    bool trendWeekly = false;
-    bool trendRefLine = true;
-    int trendHoverX = -1;
-    RECT trendPlotRect{};
+    // Data Statistics (Page 3) interactive states
+    int statsPlatform = 0;      // 0:AGY 1:Codex 2:DeepSeek 3:MiMo
+    int statsRange = 7;         // 7 or 30
+    bool statsQuotaMode = false;// false:Token, true:Quota% (for AGY/CDX)
+    int statsSelectedDay = -1;  // selected bar index in [0..statsRange-1], or -1 for range summary
 
-    // One-click browser token state
+    // One-click browser token state + MiMo key test state
     std::thread tokenThread;
     std::atomic<bool> tokenStop{false};
     bool tokenBusy = false;
     std::wstring tokenStatus;
+    std::thread mimoTestThread;
+    std::atomic<bool> mimoTestStop{false};
+    bool mimoTestBusy = false;
+    std::wstring mimoStatus;
 
     struct HitItem {
         int id = 0;
@@ -57,6 +66,8 @@ struct SettingsWindow {
     void onSystemThemeChanged();
     void render();
     void syncTokenEditVisibility();
+    void syncThresholdEditsToDraft();
+    void loadThresholdEditsFromDraft();
     void handleClick(POINT pt);
     void handleSliderMove(POINT pt);
     void handleHover(POINT pt);
@@ -64,6 +75,7 @@ struct SettingsWindow {
     bool pickColor(std::string &hexTarget);
     bool browseExe(std::wstring &target, const wchar_t *title);
     void startBrowserTokenFetch();
+    void startMiMoKeyTest();
     bool saveDraft();
 
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);

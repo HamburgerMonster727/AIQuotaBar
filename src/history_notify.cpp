@@ -1,4 +1,5 @@
 #include "history_notify.hpp"
+#include "drawing.hpp"
 #include <shobjidl.h>
 #include <propkey.h>
 #include <propvarutil.h>
@@ -319,9 +320,149 @@ std::vector<ToastEvent> NotificationEngine::observeCodex(const CodexState &c, co
     return out;
 }
 
+static std::wstring formatThresholdRmb(double yuan) {
+    wchar_t buf[32]{};
+    swprintf_s(buf, L"¥%.2f", std::max(0.0, yuan));
+    return buf;
+}
+
+std::vector<ToastEvent> NotificationEngine::observeDeepSeek(const DeepSeekState &d, const Settings &s, int64_t now) {
+    std::vector<ToastEvent> out;
+    if (!s.dshEnabled || !d.balanceError.empty() || !d.balanceAt) return out;
+    auto bal = d.primaryBalance();
+    if (!bal) return out;
+    if (!s.notifyEnabled || !s.notifyDshLowBalance) return out;
+
+    double th = std::clamp(s.notifyDshLowThreshold, 0.01, 99999.0);
+    if (dshBalance_.lastThreshold >= 0.0 && std::abs(th - dshBalance_.lastThreshold) > 0.001) {
+        dshBalance_.lowAlerted = false;
+    }
+    dshBalance_.lastThreshold = th;
+
+    std::string cur = d.currency();
+    std::string bcur = d.billingCurrency();
+    double balVal = double(*bal) / double(MoneyScale);
+    std::wstring balStr = moneyLabel(bal, cur);
+    std::wstring todayStr = moneyLabel(d.todayCost(bcur, now), bcur);
+    std::wstring thStr = formatThresholdRmb(th);
+
+    if (*bal <= 0) {
+        if (!dshBalance_.zeroAlerted) {
+            ToastEvent ev;
+            ev.tag = "dsh_balance_zero";
+            ev.urgent = true;
+            ev.icon = ToastIconKind::DeepSeek;
+            ev.title = L"DeepSeek · 余额已耗尽（" + balStr + L"）";
+            ev.body = L"当前可用余额 " + balStr + L" · 今日已消费 " + todayStr +
+                      L"\n账户余额已归零，请立即充值以恢复 API 调用";
+            out.push_back(std::move(ev));
+            dshBalance_.zeroAlerted = true;
+            dshBalance_.lowAlerted = true;
+        }
+    } else if (balVal <= th + 1e-6) {
+        dshBalance_.zeroAlerted = false;
+        if (!dshBalance_.lowAlerted) {
+            ToastEvent ev;
+            ev.tag = "dsh_balance_low";
+            ev.urgent = false;
+            ev.icon = ToastIconKind::DeepSeek;
+            ev.title = L"DeepSeek · 余额低于 " + thStr;
+            ev.body = L"当前可用余额 " + balStr + L" · 今日已消费 " + todayStr +
+                      L"\n已低于设定预警线 " + thStr + L"，请及时充值避免中断";
+            out.push_back(std::move(ev));
+            dshBalance_.lowAlerted = true;
+        }
+    } else {
+        dshBalance_.lowAlerted = false;
+        dshBalance_.zeroAlerted = false;
+    }
+    return out;
+}
+
+std::vector<ToastEvent> NotificationEngine::observeMiMo(const MiMoState &m, const Settings &s, int64_t) {
+    std::vector<ToastEvent> out;
+    if (!s.mimoEnabled || !m.balanceError.empty() || !m.balanceAt || !m.totalAvailable) return out;
+    if (!s.notifyEnabled || !s.notifyMimoLowBalance) return out;
+
+    double th = std::clamp(s.notifyMimoLowThreshold, 0.01, 99999.0);
+    if (mimoBalance_.lastThreshold >= 0.0 && std::abs(th - mimoBalance_.lastThreshold) > 0.001) {
+        mimoBalance_.lowAlerted = false;
+    }
+    mimoBalance_.lastThreshold = th;
+
+    std::string cur = m.displayCurrency();
+    double balVal = double(*m.totalAvailable) / double(MoneyScale);
+    std::wstring balStr = moneyLabel(m.totalAvailable, cur);
+    std::wstring cashStr = moneyLabel(m.cashBalance, cur);
+    std::wstring giftStr = moneyLabel(m.giftBalance, cur);
+    std::wstring todayStr = moneyLabel(m.todayCost, cur);
+    std::wstring thStr = formatThresholdRmb(th);
+
+    if (*m.totalAvailable <= 0) {
+        if (!mimoBalance_.zeroAlerted) {
+            ToastEvent ev;
+            ev.tag = "mimo_balance_zero";
+            ev.urgent = true;
+            ev.icon = ToastIconKind::MiMo;
+            ev.title = L"小米 MiMo · 余额已耗尽（" + balStr + L"）";
+            ev.body = L"可用余额 " + balStr + L"（现金 " + cashStr + L" / 赠金 " + giftStr + L"）· 今日 " + todayStr +
+                      L"\n账户余额已归零，请立即充值以恢复接口调用";
+            out.push_back(std::move(ev));
+            mimoBalance_.zeroAlerted = true;
+            mimoBalance_.lowAlerted = true;
+        }
+    } else if (balVal <= th + 1e-6) {
+        mimoBalance_.zeroAlerted = false;
+        if (!mimoBalance_.lowAlerted) {
+            ToastEvent ev;
+            ev.tag = "mimo_balance_low";
+            ev.urgent = false;
+            ev.icon = ToastIconKind::MiMo;
+            ev.title = L"小米 MiMo · 余额低于 " + thStr;
+            ev.body = L"可用余额 " + balStr + L"（现金 " + cashStr + L" / 赠金 " + giftStr + L"）· 今日 " + todayStr +
+                      L"\n已低于设定预警线 " + thStr + L"，请及时充值避免中断";
+            out.push_back(std::move(ev));
+            mimoBalance_.lowAlerted = true;
+        }
+    } else {
+        mimoBalance_.lowAlerted = false;
+        mimoBalance_.zeroAlerted = false;
+    }
+    return out;
+}
+
 // ============================================================================
 // Windows 11 Native Notification Delivery
 // ============================================================================
+
+static HICON createBrandedToastIcon(ToastIconKind kind, bool urgent) {
+    if (kind == ToastIconKind::App) return nullptr;
+    Bitmap bmp(48, 48, PixelFormat32bppARGB);
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    g.Clear(Color(0, 0, 0, 0));
+
+    if (kind == ToastIconKind::DeepSeek) {
+        drawPanel(g, RectF(2.f, 2.f, 40.f, 40.f), 10.f, Color(235, 29, 38, 71), Color(220, 77, 107, 254));
+        drawDeepSeekGlyph(g, RectF(8.f, 8.f, 28.f, 28.f), true, false);
+    } else if (kind == ToastIconKind::MiMo) {
+        drawMiMoGlyph(g, RectF(2.f, 2.f, 40.f, 40.f), true, false);
+    }
+
+    // Bottom-right alert badge (!): amber for low balance, crimson for exhausted
+    RectF badge(28.f, 28.f, 18.f, 18.f);
+    SolidBrush bFill(urgent ? Color(255, 239, 68, 68) : Color(255, 251, 191, 36));
+    Pen bRim(Color(255, 24, 24, 30), 1.6f);
+    g.FillEllipse(&bFill, badge);
+    g.DrawEllipse(&bRim, badge);
+    drawUiText(g, L"!", RectF(badge.X, badge.Y - 0.5f, badge.Width, badge.Height),
+               11.5f, urgent ? Color(255, 255, 255, 255) : Color(255, 20, 20, 24), true, true);
+
+    HICON hIcon = nullptr;
+    bmp.GetHICON(&hIcon);
+    return hIcon;
+}
 
 void registerAppUserModelId() {
     SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
@@ -342,16 +483,24 @@ void registerAppUserModelId() {
 
 bool sendWin11Toast(HWND trayOwner, UINT trayId, const ToastEvent &ev) {
     if (!trayOwner || !IsWindow(trayOwner)) return false;
+    HICON customIcon = createBrandedToastIcon(ev.icon, ev.urgent);
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = trayOwner;
     nid.uID = trayId;
     nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = (ev.urgent ? NIIF_WARNING : NIIF_USER) | NIIF_LARGE_ICON;
-    nid.hBalloonIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    if (customIcon) {
+        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        nid.hBalloonIcon = customIcon;
+    } else {
+        nid.dwInfoFlags = (ev.urgent ? NIIF_WARNING : NIIF_USER) | NIIF_LARGE_ICON;
+        nid.hBalloonIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    }
     wcsncpy_s(nid.szInfoTitle, ev.title.c_str(), _TRUNCATE);
     wcsncpy_s(nid.szInfo, ev.body.c_str(), _TRUNCATE);
-    return Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE;
+    bool ok = Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE;
+    if (customIcon) DestroyIcon(customIcon);
+    return ok;
 }
 
 } // namespace aqb

@@ -137,14 +137,41 @@ static DeepSeekModel &findOrAddModel(std::vector<DeepSeekModel> &rows, const std
     return rows.back();
 }
 
+static std::vector<DeepSeekDailyPoint> makeEmptyDsh7Days(int64_t todayBeijingStart) {
+    std::vector<DeepSeekDailyPoint> out;
+    out.reserve(7);
+    for (int i = 6; i >= 0; --i) {
+        int64_t bjSec = todayBeijingStart - int64_t(i) * 86400 + 28800;
+        time_t tt = static_cast<time_t>(bjSec);
+        struct tm ut{};
+        gmtime_s(&ut, &tt);
+        DeepSeekDailyPoint pt;
+        if (i == 0) {
+            pt.label = L"今日";
+        } else {
+            wchar_t buf[16]{};
+            swprintf_s(buf, L"%02d/%02d", ut.tm_mon + 1, ut.tm_mday);
+            pt.label = buf;
+        }
+        out.push_back(std::move(pt));
+    }
+    return out;
+}
+
 void parseDeepSeekCosts(DeepSeekState &state, const json &value) {
     auto &body = platformData(value);
     if (!body.contains("data") || !body["data"].is_array())
         throw std::runtime_error("Missing DeepSeek cost series");
     std::map<std::string, int64_t> totals;
     std::map<std::string, std::array<int64_t, 24>> hourly;
+    std::map<std::string, std::vector<DeepSeekDailyPoint>> daily7;
+    int64_t weekStart = state.day - 6 * 86400;
+    int64_t dayEnd = state.day + 86400;
     auto models = state.models;
     for (auto &r : models) r.costs.clear();
+    auto modelsByDay = state.modelsByDay;
+    for (auto &dayList : modelsByDay)
+        for (auto &r : dayList) r.costs.clear();
 
     for (auto &curBlock : body["data"]) {
         auto cur = curBlock.at("currency").get<std::string>();
@@ -152,25 +179,42 @@ void parseDeepSeekCosts(DeepSeekState &state, const json &value) {
         if (!curBlock.contains("series") || !curBlock["series"].is_array()) continue;
         totals[cur] = 0;
         auto &hours = hourly[cur];
+        auto &days = daily7[cur];
+        if (days.size() != 7) days = makeEmptyDsh7Days(state.day);
         for (auto &series : curBlock["series"]) {
             auto model = series.at("model").get<std::string>();
             auto &row = findOrAddModel(models, model);
             if (!series.contains("buckets") || !series["buckets"].is_array()) continue;
             for (auto &b : series["buckets"]) {
                 auto t = b.at("time").get<int64_t>();
-                if (t < state.day || t >= state.day + 86400) continue;
+                if (t < weekStart || t >= dayEnd) continue;
                 auto cost = decimalMoney(b.at("cost"));
+                int dayIdx = int((t - weekStart) / 86400);
+                if (dayIdx >= 0 && dayIdx < 7) {
+                    days[size_t(dayIdx)].consumed = safeAdd(days[size_t(dayIdx)].consumed, cost);
+                    if (cost > 0) {
+                        auto &dRow = findOrAddModel(modelsByDay[size_t(dayIdx)], model);
+                        dRow.costs[cur] = safeAdd(dRow.costs[cur], cost);
+                    }
+                }
                 row.costs[cur] = safeAdd(row.costs[cur], cost);
-                totals[cur] = safeAdd(totals[cur], cost);
-                size_t hr = size_t((t + 28800) % 86400 / 3600);
-                hours[hr] = safeAdd(hours[hr], cost);
+                if (t >= state.day && t < dayEnd) {
+                    totals[cur] = safeAdd(totals[cur], cost);
+                    size_t hr = size_t((t + 28800) % 86400 / 3600);
+                    hours[hr] = safeAdd(hours[hr], cost);
+                }
             }
         }
     }
-    if (totals.empty()) totals[state.currency()] = 0;
+    if (totals.empty()) {
+        totals[state.currency()] = 0;
+        daily7[state.currency()] = makeEmptyDsh7Days(state.day);
+    }
     state.costs = std::move(totals);
     state.hourly = std::move(hourly);
+    state.daily7 = std::move(daily7);
     state.models = std::move(models);
+    state.modelsByDay = std::move(modelsByDay);
 }
 
 static int64_t parseTokenNum(const json &v) {
@@ -186,15 +230,20 @@ void parseDeepSeekTokens(DeepSeekState &state, const json &value) {
     if (!body.contains("series") || !body["series"].is_array()) return;
     auto models = state.models;
     for (auto &r : models) r.hit = r.miss = r.output = r.requests = 0;
+    auto modelsByDay = state.modelsByDay;
+    for (auto &dayList : modelsByDay)
+        for (auto &r : dayList) r.hit = r.miss = r.output = r.requests = 0;
     std::array<DeepSeekHourUsage, 24> hourly{};
 
+    int64_t weekStart = state.day - 6 * 86400;
+    int64_t dayEnd = state.day + 86400;
     for (auto &series : body["series"]) {
         auto model = series.at("model").get<std::string>();
         auto &row = findOrAddModel(models, model);
         if (!series.contains("buckets") || !series["buckets"].is_array()) continue;
         for (auto &b : series["buckets"]) {
             auto t = b.at("time").get<int64_t>();
-            if (t < state.day || t >= state.day + 86400) continue;
+            if (t < weekStart || t >= dayEnd) continue;
             if (!b.contains("usage") || !b["usage"].is_object()) continue;
             const auto &u = b["usage"];
             int64_t hit = u.contains("PROMPT_CACHE_HIT_TOKEN") ? parseTokenNum(u["PROMPT_CACHE_HIT_TOKEN"]) : 0;
@@ -205,14 +254,25 @@ void parseDeepSeekTokens(DeepSeekState &state, const json &value) {
             row.miss = safeAdd(row.miss, miss);
             row.output = safeAdd(row.output, out);
             row.requests = safeAdd(row.requests, req);
-            size_t hr = size_t((t + 28800) % 86400 / 3600);
-            hourly[hr].hit = safeAdd(hourly[hr].hit, hit);
-            hourly[hr].miss = safeAdd(hourly[hr].miss, miss);
-            hourly[hr].output = safeAdd(hourly[hr].output, out);
-            hourly[hr].requests = safeAdd(hourly[hr].requests, req);
+            int dayIdx = int((t - weekStart) / 86400);
+            if (dayIdx >= 0 && dayIdx < 7 && (hit > 0 || miss > 0 || out > 0 || req > 0)) {
+                auto &dRow = findOrAddModel(modelsByDay[size_t(dayIdx)], model);
+                dRow.hit = safeAdd(dRow.hit, hit);
+                dRow.miss = safeAdd(dRow.miss, miss);
+                dRow.output = safeAdd(dRow.output, out);
+                dRow.requests = safeAdd(dRow.requests, req);
+            }
+            if (t >= state.day && t < dayEnd) {
+                size_t hr = size_t((t + 28800) % 86400 / 3600);
+                hourly[hr].hit = safeAdd(hourly[hr].hit, hit);
+                hourly[hr].miss = safeAdd(hourly[hr].miss, miss);
+                hourly[hr].output = safeAdd(hourly[hr].output, out);
+                hourly[hr].requests = safeAdd(hourly[hr].requests, req);
+            }
         }
     }
     state.models = std::move(models);
+    state.modelsByDay = std::move(modelsByDay);
     state.hourlyTokens = hourly;
 }
 
@@ -230,7 +290,7 @@ static json httpGetDeepSeek(const std::wstring &host, const std::wstring &path,
     if (host != L"platform.deepseek.com") throw std::runtime_error("Invalid DeepSeek host");
     if (!validDeepSeekCredential(token)) throw std::runtime_error("Invalid DeepSeek credential");
 
-    WinHttpGuard session(WinHttpOpen(L"AIQuotaBar/0.1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpGuard session(WinHttpOpen(L"AIQuotaBar/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 5000);
     WinHttpGuard conn(WinHttpConnect(session.h, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
@@ -308,20 +368,158 @@ DeepSeekState readDeepSeek(const std::string &rawToken, std::atomic<bool> &stop,
         res.balanceError.clear();
     } catch (const std::exception &e) { res.balanceError = deepSeekErrText(e); }
 
-    auto q = L"?start=" + std::to_wstring(res.day) + L"&end=" + std::to_wstring(res.day + 86400) + L"&tz=28800";
+    int64_t weekStart = res.day - 6 * 86400;
+    auto q7 = L"?start=" + std::to_wstring(weekStart) + L"&end=" + std::to_wstring(res.day + 86400) + L"&tz=28800";
+    auto q1 = L"?start=" + std::to_wstring(res.day) + L"&end=" + std::to_wstring(res.day + 86400) + L"&tz=28800";
     if (stop) return res;
     try {
-        parseDeepSeekCosts(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/cost" + q, token, stop));
+        try {
+            parseDeepSeekCosts(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/cost" + q7, token, stop));
+        } catch (...) {
+            parseDeepSeekCosts(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/cost" + q1, token, stop));
+        }
         res.costAt = now;
         res.costError.clear();
     } catch (const std::exception &e) { res.costError = deepSeekErrText(e); }
 
     if (stop) return res;
     try {
-        parseDeepSeekTokens(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/amount" + q, token, stop));
+        try {
+            parseDeepSeekTokens(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/amount" + q7, token, stop));
+        } catch (...) {
+            parseDeepSeekTokens(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/amount" + q1, token, stop));
+        }
         res.tokensAt = now;
     } catch (const std::exception &e) { res.tokensError = deepSeekErrText(e); }
     return res;
+}
+
+static std::vector<DeepSeekDailyPoint> makeEmptyDshNDays(int64_t todayBeijingStart, int count) {
+    std::vector<DeepSeekDailyPoint> out;
+    out.reserve(size_t(count));
+    for (int i = count - 1; i >= 0; --i) {
+        int64_t bjSec = todayBeijingStart - int64_t(i) * 86400 + 28800;
+        time_t tt = static_cast<time_t>(bjSec);
+        struct tm ut{};
+        gmtime_s(&ut, &tt);
+        DeepSeekDailyPoint pt;
+        if (i == 0) {
+            pt.label = L"今日";
+        } else {
+            wchar_t buf[16]{};
+            swprintf_s(buf, L"%02d/%02d", ut.tm_mon + 1, ut.tm_mday);
+            pt.label = buf;
+        }
+        out.push_back(std::move(pt));
+    }
+    return out;
+}
+
+DeepSeek30Data readDeepSeek30Days(const std::string &rawToken, std::atomic<bool> &stop,
+                                  DeepSeekTransport transport, int64_t now) {
+    DeepSeek30Data out;
+    int64_t day = beijingDay(now);
+    out.days = makeEmptyDshNDays(day, 30);
+    if (stop) return out;
+    if (!transport) transport = httpGetDeepSeek;
+    auto token = normalizeDeepSeekCredential(rawToken);
+    if (token.empty() || !validDeepSeekCredential(token)) {
+        out.error = L"请先在「DeepSeek」设置页获取或填写 userToken";
+        return out;
+    }
+
+    int64_t start30 = day - 29 * 86400;
+    int64_t dayEnd = day + 86400;
+    auto q30 = L"?start=" + std::to_wstring(start30) + L"&end=" + std::to_wstring(dayEnd) + L"&tz=28800";
+
+    try {
+        json cj = transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/cost" + q30, token, stop);
+        const auto &body = platformData(cj);
+        if (body.contains("data") && body["data"].is_array()) {
+            const json *picked = nullptr;
+            for (const auto &cb : body["data"]) {
+                auto c = cb.value("currency", std::string());
+                if (c == "CNY") { picked = &cb; break; }
+                if (!picked && c == "USD") picked = &cb;
+            }
+            if (picked) {
+                out.currency = picked->value("currency", std::string("CNY"));
+                if (picked->contains("series") && (*picked)["series"].is_array()) {
+                    for (const auto &series : (*picked)["series"]) {
+                        auto model = series.at("model").get<std::string>();
+                        auto &row = findOrAddModel(out.models, model);
+                        if (!series.contains("buckets") || !series["buckets"].is_array()) continue;
+                        for (const auto &b : series["buckets"]) {
+                            int64_t t = b.at("time").get<int64_t>();
+                            if (t < start30 || t >= dayEnd) continue;
+                            int64_t cost = decimalMoney(b.at("cost"));
+                            int idx = int((t - start30) / 86400);
+                            if (idx >= 0 && idx < 30) {
+                                out.days[size_t(idx)].consumed = safeAdd(out.days[size_t(idx)].consumed, cost);
+                                if (cost > 0) {
+                                    auto &dRow = findOrAddModel(out.modelsByDay[size_t(idx)], model);
+                                    dRow.costs[out.currency] = safeAdd(dRow.costs[out.currency], cost);
+                                }
+                            }
+                            row.costs[out.currency] = safeAdd(row.costs[out.currency], cost);
+                        }
+                    }
+                }
+            }
+        }
+    } catch (const std::exception &e) {
+        out.error = deepSeekErrText(e);
+        return out;
+    }
+
+    if (!stop) {
+        try {
+            json tj = transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/amount" + q30, token, stop);
+            const auto &body = platformData(tj);
+            if (body.contains("series") && body["series"].is_array()) {
+                for (const auto &series : body["series"]) {
+                    auto model = series.at("model").get<std::string>();
+                    auto &row = findOrAddModel(out.models, model);
+                    if (!series.contains("buckets") || !series["buckets"].is_array()) continue;
+                    for (const auto &b : series["buckets"]) {
+                        int64_t t = b.at("time").get<int64_t>();
+                        if (t < start30 || t >= dayEnd) continue;
+                        if (!b.contains("usage") || !b["usage"].is_object()) continue;
+                        const auto &u = b["usage"];
+                        int64_t hit = u.contains("PROMPT_CACHE_HIT_TOKEN") ? parseTokenNum(u["PROMPT_CACHE_HIT_TOKEN"]) : 0;
+                        int64_t miss = u.contains("PROMPT_CACHE_MISS_TOKEN") ? parseTokenNum(u["PROMPT_CACHE_MISS_TOKEN"]) : 0;
+                        int64_t resp = u.contains("RESPONSE_TOKEN") ? parseTokenNum(u["RESPONSE_TOKEN"]) : 0;
+                        int64_t req = u.contains("REQUEST") ? parseTokenNum(u["REQUEST"]) : 0;
+                        row.hit = safeAdd(row.hit, hit);
+                        row.miss = safeAdd(row.miss, miss);
+                        row.output = safeAdd(row.output, resp);
+                        row.requests = safeAdd(row.requests, req);
+                        int idx = int((t - start30) / 86400);
+                        if (idx >= 0 && idx < 30 && (hit > 0 || miss > 0 || resp > 0 || req > 0)) {
+                            auto &dRow = findOrAddModel(out.modelsByDay[size_t(idx)], model);
+                            dRow.hit = safeAdd(dRow.hit, hit);
+                            dRow.miss = safeAdd(dRow.miss, miss);
+                            dRow.output = safeAdd(dRow.output, resp);
+                            dRow.requests = safeAdd(dRow.requests, req);
+                        }
+                    }
+                }
+            }
+        } catch (...) {}
+    }
+
+    auto sortModels = [&](std::vector<DeepSeekModel> &list) {
+        std::sort(list.begin(), list.end(), [&](const DeepSeekModel &a, const DeepSeekModel &b) {
+            int64_t ca = a.costs.count(out.currency) ? a.costs.at(out.currency) : 0;
+            int64_t cb = b.costs.count(out.currency) ? b.costs.at(out.currency) : 0;
+            if (ca != cb) return ca > cb;
+            return a.requests > b.requests;
+        });
+    };
+    sortModels(out.models);
+    for (auto &dList : out.modelsByDay) sortModels(dList);
+    out.fetchedAt = now;
+    return out;
 }
 
 bool validDeepSeekCredential(const std::string &value) {

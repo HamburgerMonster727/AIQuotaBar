@@ -49,17 +49,19 @@ constexpr int IdNotifyLow7d = 507;
 constexpr int IdNotifyCardAdd = 508;
 constexpr int IdNotifyCardTmr = 509;
 constexpr int IdNotifyCard1h = 510;
+constexpr int IdNotifyDshLow = 511;
+constexpr int IdNotifyMimoLow = 512;
+constexpr int IdNotifyDshPresetBase = 520;  // 520..523 (5, 10, 20, 50)
+constexpr int IdNotifyMimoPresetBase = 525; // 525..528 (5, 10, 20, 50)
 
-// Trends IDs
-constexpr int IdTrendAll = 600;
-constexpr int IdTrendGem = 601;
-constexpr int IdTrendCla = 602;
-constexpr int IdTrendCdx = 603;
-constexpr int IdTrendDsh = 604;
-constexpr int IdTrendWin5h = 605;
-constexpr int IdTrendWin7d = 606;
-constexpr int IdTrendRef = 607;
-constexpr int IdTrendClear = 608;
+// Data Statistics (Page 3) IDs
+constexpr int IdStatsPlatBase = 650; // 650..653 (AGY, CDX, DSH, MiMo)
+constexpr int IdStatsRange7 = 655;
+constexpr int IdStatsRange30 = 656;
+constexpr int IdStatsMetricTok = 657;
+constexpr int IdStatsMetricPct = 658;
+constexpr int IdStatsRefresh = 659;
+constexpr int IdStatsBarBase = 660;  // 660..689 (up to 30 clickable bars)
 
 // AGY IDs
 constexpr int IdAgyEnable = 701;
@@ -73,6 +75,8 @@ constexpr int IdAgyInstall = 708;
 constexpr int IdAgyStatusLine = 709;
 constexpr int IdAgyInterval = 710;
 constexpr int IdAgyPlan = 711;
+constexpr int IdAgyShowStats = 712;
+constexpr int IdAgyStatsMetric = 713;
 
 // Codex IDs
 constexpr int IdCdxEnable = 801;
@@ -84,6 +88,8 @@ constexpr int IdCdxResetCards = 806;
 constexpr int IdCdxBrowse = 807;
 constexpr int IdCdxClearPath = 808;
 constexpr int IdCdxInterval = 809;
+constexpr int IdCdxShowStats = 810;
+constexpr int IdCdxStatsMetric = 811;
 
 // DeepSeek IDs
 constexpr int IdDshEnable = 901;
@@ -93,6 +99,13 @@ constexpr int IdDshAcquire = 904;
 constexpr int IdDshClearCred = 905;
 constexpr int IdDshInterval = 906;
 
+// MiMo IDs
+constexpr int IdMimoEnable = 951;
+constexpr int IdMimoIcon = 952;
+constexpr int IdMimoTest = 953;
+constexpr int IdMimoClearCred = 954;
+constexpr int IdMimoInterval = 955;
+
 // Advanced IDs
 constexpr int IdAdvRefresh = 1001;
 constexpr int IdAdvOpenDir = 1002;
@@ -101,9 +114,10 @@ constexpr int IdAdvUninstall = 1004;
 constexpr int IdAdvExit = 1005;
 
 constexpr UINT MsgTokenDone = WM_APP + 50;
+constexpr UINT MsgMiMoTestDone = WM_APP + 51;
 
-const wchar_t *NavLabels[8] = {
-    L"外观", L"常规", L"通知", L"趋势图表", L"Antigravity", L"Codex", L"DeepSeek", L"高级"
+const wchar_t *NavLabels[9] = {
+    L"外观", L"常规", L"通知", L"数据统计", L"Antigravity", L"Codex", L"DeepSeek", L"MiMo", L"高级"
 };
 } // namespace
 
@@ -141,15 +155,36 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
     SendMessageW(tokenEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
     SendMessageW(tokenEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴 userToken（留空保留已保存凭证）"));
 
+    mimoKeyEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                  WS_CHILD | ES_AUTOHSCROLL | ES_PASSWORD,
+                                  0, 0, 100, 26, window, reinterpret_cast<HMENU>(2002),
+                                  GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(mimoKeyEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
+    SendMessageW(mimoKeyEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴 MiMo sk-... API Key（留空保留已保存凭证）"));
+
+    dshThreshEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"5",
+                                    WS_CHILD | ES_AUTOHSCROLL,
+                                    0, 0, 64, 24, window, reinterpret_cast<HMENU>(2003),
+                                    GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(dshThreshEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
+
+    mimoThreshEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"5",
+                                     WS_CHILD | ES_AUTOHSCROLL,
+                                     0, 0, 64, 24, window, reinterpret_cast<HMENU>(2004),
+                                     GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(mimoThreshEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
+
     draft = app->settings;
+    loadThresholdEditsFromDraft();
     startupDraft = startupEnabled();
     backdrop = configureBackdrop(window, draft.effectiveDark());
-    SetTimer(window, 2, 33, nullptr);
 }
 
 SettingsWindow::~SettingsWindow() {
     tokenStop = true;
+    mimoTestStop = true;
     if (tokenThread.joinable()) tokenThread.join();
+    if (mimoTestThread.joinable()) mimoTestThread.join();
     if (editFont) DeleteObject(editFont);
     if (editBrush) DeleteObject(editBrush);
     if (window) DestroyWindow(window);
@@ -159,9 +194,18 @@ void SettingsWindow::reveal(HMONITOR mon, int targetPage) {
     draft = app->settings;
     startupDraft = startupEnabled();
     clearDshCred = false;
+    clearMimoCred = false;
     tokenStatus.clear();
+    mimoStatus.clear();
     if (tokenEdit) SetWindowTextW(tokenEdit, L"");
-    if (targetPage >= 0 && targetPage < 8) { page = targetPage; scrollY = 0; }
+    if (mimoKeyEdit) SetWindowTextW(mimoKeyEdit, L"");
+    loadThresholdEditsFromDraft();
+    if (targetPage >= 0 && targetPage < 9) { page = targetPage; scrollY = 0; }
+    if (page == 3) {
+        app->refreshLocalStatsAsync(true, true);
+        if (statsRange == 30 && (statsPlatform == 2 || statsPlatform == 3))
+            app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3);
+    }
     if (mon) {
         for (auto &m : enumerateMonitors()) if (m.handle == mon) { monitor = m; dpi = m.dpi; break; }
     }
@@ -173,10 +217,19 @@ void SettingsWindow::reveal(HMONITOR mon, int targetPage) {
 }
 
 void SettingsWindow::selectPage(int p) {
-    page = std::clamp(p, 0, 7);
+    if (page == 2) syncThresholdEditsToDraft();
+    page = std::clamp(p, 0, 8);
     scrollY = 0;
     hoverId = 0;
-    trendHoverX = -1;
+    if (page != 0 && animPreviewStart >= 0) {
+        animPreviewStart = -1;
+        KillTimer(window, 2);
+    }
+    if (page == 3) {
+        app->refreshLocalStatsAsync(true, true);
+        if (statsRange == 30 && (statsPlatform == 2 || statsPlatform == 3))
+            app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3);
+    }
     syncTokenEditVisibility();
     render();
 }
@@ -194,23 +247,71 @@ void SettingsWindow::onSystemThemeChanged() {
     }
 }
 
+static std::wstring formatEditableAmount(double v) {
+    wchar_t buf[32]{};
+    if (std::abs(v - std::round(v)) < 0.005) swprintf_s(buf, L"%.0f", std::round(v));
+    else swprintf_s(buf, L"%.2f", v);
+    return buf;
+}
+
+void SettingsWindow::loadThresholdEditsFromDraft() {
+    if (dshThreshEdit) SetWindowTextW(dshThreshEdit, formatEditableAmount(draft.notifyDshLowThreshold).c_str());
+    if (mimoThreshEdit) SetWindowTextW(mimoThreshEdit, formatEditableAmount(draft.notifyMimoLowThreshold).c_str());
+}
+
+void SettingsWindow::syncThresholdEditsToDraft() {
+    auto readEdit = [](HWND ed, double &target) {
+        if (!ed) return;
+        wchar_t buf[64]{};
+        GetWindowTextW(ed, buf, 64);
+        std::wstring ws = buf;
+        while (!ws.empty() && (ws.front() == L' ' || ws.front() == L'¥' || ws.front() == L'￥')) ws.erase(0, 1);
+        if (ws.empty()) return;
+        try {
+            double v = std::stod(ws);
+            if (std::isfinite(v) && v >= 0.01 && v <= 99999.0)
+                target = std::round(v * 100.0) / 100.0;
+        } catch (...) {}
+    };
+    readEdit(dshThreshEdit, draft.notifyDshLowThreshold);
+    readEdit(mimoThreshEdit, draft.notifyMimoLowThreshold);
+}
+
 void SettingsWindow::syncTokenEditVisibility() {
-    if (!tokenEdit) return;
-    if (page == 6) {
-        RECT cr{}; GetClientRect(window, &cr);
-        int sideW = px(188);
-        int x = sideW + px(28);
-        int w = std::max(px(180), int(cr.right) - sideW - px(28 + 116));
-        int y = px(44 + 276) - scrollY;
-        bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
-        if (inView) {
-            SetWindowPos(tokenEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW);
+    RECT cr{}; GetClientRect(window, &cr);
+    int sideW = px(188);
+    int x = sideW + px(28);
+    int w = std::max(px(180), int(cr.right) - sideW - px(28 + 116));
+
+    if (tokenEdit) {
+        if (page == 6) {
+            int y = px(44 + 276) - scrollY;
+            bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
+            if (inView) SetWindowPos(tokenEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW);
+            else ShowWindow(tokenEdit, SW_HIDE);
         } else {
             ShowWindow(tokenEdit, SW_HIDE);
         }
-    } else {
-        ShowWindow(tokenEdit, SW_HIDE);
     }
+    if (mimoKeyEdit) {
+        if (page == 7) {
+            int y = px(44 + 222) - scrollY;
+            bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
+            if (inView) SetWindowPos(mimoKeyEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW);
+            else ShowWindow(mimoKeyEdit, SW_HIDE);
+        } else {
+            ShowWindow(mimoKeyEdit, SW_HIDE);
+        }
+    }
+    auto syncBox = [&](HWND ed, bool want, const RECT &r) {
+        if (!ed) return;
+        bool valid = want && (r.right > r.left) && (r.bottom > r.top) &&
+                     r.top >= px(44) && r.bottom <= int(cr.bottom) - px(58);
+        if (valid) SetWindowPos(ed, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_SHOWWINDOW);
+        else ShowWindow(ed, SW_HIDE);
+    };
+    syncBox(dshThreshEdit, page == 2 && draft.notifyDshLowBalance, dshThreshRect);
+    syncBox(mimoThreshEdit, page == 2 && draft.notifyMimoLowBalance, mimoThreshRect);
 }
 
 static void drawSwitch(Graphics &g, RectF r, bool on, Color accent, bool dark) {
@@ -271,7 +372,7 @@ void SettingsWindow::render() {
     // Sidebar heading & nav items
     drawUiText(g, L"设置", RectF(pxf(20), topBarH + pxf(4), sideW - pxf(30), pxf(30)), pxf(20), pal.ink, true, false);
     float ny = topBarH + pxf(44);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         RectF r(pxf(12), ny, sideW - pxf(24), pxf(34));
         bool sel = (i == page);
         bool hov = (hoverId == NavBase + i);
@@ -280,7 +381,7 @@ void SettingsWindow::render() {
         drawUiText(g, NavLabels[i], RectF(r.X + pxf(14), r.Y, r.Width - pxf(18), r.Height),
                    pxf(13.5), sel ? pal.ink : pal.secondary, sel, false);
         hits.push_back({NavBase + i, {LONG(r.X), LONG(r.Y), LONG(r.GetRight()), LONG(r.GetBottom())}, 0});
-        ny += pxf(38);
+        ny += pxf(36);
     }
 
     // Sidebar version footer
@@ -368,7 +469,7 @@ void SettingsWindow::render() {
     // =========================================================================
     if (page == 0) {
         float headerY = y;
-        pageHeader(L"外观", L"调整 Win11 任务栏三合一组件的显示样式、配色、缩放与毛玻璃透明度。");
+        pageHeader(L"外观", L"调整 Win11 任务栏四合一组件的显示样式、配色、缩放与毛玻璃透明度。");
         // Theme dropdown top-right
         std::wstring themeLbl = draft.themeMode == "dark" ? L"深色模式" : (draft.themeMode == "light" ? L"浅色模式" : L"跟随系统");
         RectF tr(cx + cw - pxf(116), headerY + pxf(2), pxf(116), pxf(28));
@@ -377,7 +478,7 @@ void SettingsWindow::render() {
         addHit(IdTheme, tr, 2);
 
         drawDropdownRow(IdCombo, L"任务栏组合形态", L"与悬浮卡「拆分 / 合并」按钮双向同步。",
-                        draft.merged ? L"合体一条（AGY | CDX | DSH）" : L"拆分为独立条（可互换）");
+                        draft.merged ? L"合体一条（AGY | CDX | DSH | MiMo）" : L"拆分为独立条（可互换）");
         drawDropdownRow(IdStyle, L"任务栏额度样式", L"共 7 种原生样式，同时作用于 AGY 与 CDX。", StyleNames[draft.styleIndex()]);
         drawSliderRow(IdScaleSlider, L"任务栏显示大小", L"60% – 140% 缩放，过大时自动适配 Win11 任务栏高度。",
                       (draft.scale - 0.6) / 0.8, std::to_wstring(int(std::lround(draft.scale * 100))) + L"%");
@@ -426,19 +527,20 @@ void SettingsWindow::render() {
             mockD.balances = {{"CNY", int64_t(13.66 * MoneyScale)}};
             mockD.costs = {{"CNY", 0}};
             mockD.balanceAt = mockD.costAt = utcNow();
+            MiMoState mockM = makeMockMiMoState();
             SlotAnim pAnim;
             if (animPreviewStart >= 0) pAnim.restartAll(animPreviewStart);
             int64_t nowMs = int64_t(GetTickCount64());
-            auto ml = measureBarWidget(BarKind::Merged, draft, mockA, mockC, mockD, dpi, px(44));
+            auto ml = measureBarWidget(BarKind::Merged, draft, mockA, mockC, mockD, mockM, dpi, px(44));
             Surface ps(ml.width, ml.height);
-            paintBarWidget(ps, BarKind::Merged, draft, mockA, mockC, mockD, pAnim, nowMs, dpi, false, true);
+            paintBarWidget(ps, BarKind::Merged, draft, mockA, mockC, mockD, mockM, pAnim, nowMs, dpi, false, true);
             float drawW = std::min(float(ml.width), prevBox.Width - pxf(20));
             float drawH = float(ml.height) * (drawW / float(ml.width));
             g.DrawImage(ps.bitmap.get(), RectF(prevBox.X + (prevBox.Width - drawW) * 0.5f,
                                                prevBox.Y + (prevBox.Height - drawH) * 0.5f, drawW, drawH));
         }
         y += pxf(74);
-        drawUiText(g, L"预览使用模拟数据（AGY 86%/92% · CDX 100%/91% · DSH ¥13.66）",
+        drawUiText(g, L"预览使用模拟数据（AGY 86%/92% · CDX 100%/91% · DSH ¥13.66 · MiMo ¥100.50）",
                    RectF(cx, y, cw - pxf(96), pxf(22)), pxf(11), pal.muted, false, false);
         RectF animBtn(cx + cw - pxf(86), y - pxf(2), pxf(86), pxf(24));
         drawPanel(g, animBtn, pxf(5), hoverId == IdPreviewAnim ? pal.active : pal.hover, pal.border);
@@ -446,7 +548,7 @@ void SettingsWindow::render() {
         addHit(IdPreviewAnim, animBtn, 0);
         y += pxf(32);
 
-        drawToggleRow(IdShowIcons, L"显示官方品牌图标", L"在任务栏各段左侧显示 Antigravity、Codex、DeepSeek 官方透明图标。", draft.showBrandIcons);
+        drawToggleRow(IdShowIcons, L"显示官方品牌图标", L"在任务栏各段左侧显示 Antigravity、Codex、DeepSeek、MiMo 官方图标。", draft.showBrandIcons);
         drawToggleRow(IdLetters, L"仪表中间显示 H 和 W", L"双仪表样式中显示 H（5 小时）与 W（每周）。", draft.letters);
         drawToggleRow(IdShowRemaining, L"在图标上展示余量", L"关闭后保持完整纯色图形；按样式分别保存。", draft.pref().remaining);
         drawToggleRow(IdShowPercent, L"显示百分号", L"关闭后仅显示数字，更省任务栏宽度；按样式分别保存。", draft.pref().percent);
@@ -488,191 +590,528 @@ void SettingsWindow::render() {
         drawToggleRow(IdNotifyCardAdd, L"Codex 重置卡新增提醒", L"实时监测可用张数，发现新增时立即弹出 +N 张提醒。", draft.notifyCardAdded);
         drawToggleRow(IdNotifyCardTmr, L"Codex 重置卡明天到期提醒", L"按本地自然日历差 1 天判定，无需精确到 24 小时。", draft.notifyCardTomorrow);
         drawToggleRow(IdNotifyCard1h, L"Codex 重置卡 1 小时内过期紧急提醒", L"距离最近到期时间不足 60 分钟时发最终提醒。", draft.notifyCardOneHour);
+
+        // Pay-as-you-go Balance Low Warnings (DeepSeek & MiMo, default ¥5.00 RMB)
+        dshThreshRect = {};
+        mimoThreshRect = {};
+        y += pxf(6);
+        g.DrawLine(&divPen, cx, y, cx + cw, y);
+        y += pxf(10);
+        drawUiText(g, L"余额低额度预警（按量付费平台 · 默认 ¥5.00）", RectF(cx, y, cw, pxf(18)), pxf(12), pal.secondary, true, false);
+        y += pxf(24);
+
+        auto drawThresholdRow = [&](int presetBaseId, double curVal, Color accentCol, RECT &outEditRect) {
+            RectF box(cx, y, cw, pxf(36));
+            drawPanel(g, box, pxf(7), pal.card, pal.border);
+            drawUiText(g, L"预警阈值（人民币）  ¥", RectF(box.X + pxf(12), box.Y, pxf(142), box.Height), pxf(11.5), pal.secondary, false, false);
+            float ex = box.X + pxf(152), ey = box.Y + pxf(6), ew = pxf(66), eh = pxf(24);
+            outEditRect = {LONG(ex), LONG(ey), LONG(ex + ew), LONG(ey + eh)};
+
+            static const double presets[4] = {5.0, 10.0, 20.0, 50.0};
+            static const wchar_t *pLbls[4] = {L"¥5", L"¥10", L"¥20", L"¥50"};
+            float pw = pxf(42), pGap = pxf(5);
+            float pxRight = box.GetRight() - pxf(10);
+            for (int i = 3; i >= 0; --i) {
+                RectF pr(pxRight - pw, box.Y + pxf(6), pw, pxf(24));
+                bool active = std::abs(curVal - presets[i]) < 0.01;
+                Color pf = active ? Color(dark ? 65 : 220, accentCol.GetR(), accentCol.GetG(), accentCol.GetB())
+                                  : (hoverId == presetBaseId + i ? pal.active : pal.hover);
+                Color pe = active ? accentCol : pal.border;
+                Color pt = active ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+                drawPanel(g, pr, pxf(5), pf, pe);
+                drawUiText(g, pLbls[i], pr, pxf(11), pt, active, true);
+                addHit(presetBaseId + i, pr, 0);
+                pxRight = pr.X - pGap;
+            }
+            y += pxf(44);
+        };
+
+        drawToggleRow(IdNotifyDshLow, L"DeepSeek 余额低于预警提醒",
+                      L"余额跌破设定金额时发送带 DeepSeek 图标的 Win11 通知，充值恢复前仅弹 1 次（归零补 1 次）。",
+                      draft.notifyDshLowBalance);
+        if (draft.notifyDshLowBalance) {
+            drawThresholdRow(IdNotifyDshPresetBase, draft.notifyDshLowThreshold,
+                             dark ? Color(255, 99, 102, 241) : Color(255, 79, 70, 229), dshThreshRect);
+        }
+
+        drawToggleRow(IdNotifyMimoLow, L"小米 MiMo 余额低于预警提醒",
+                      L"可用余额跌破设定金额时发送带小米图标的 Win11 通知，关闭 MiMo 条同步暂停。",
+                      draft.notifyMimoLowBalance);
+        if (draft.notifyMimoLowBalance) {
+            drawThresholdRow(IdNotifyMimoPresetBase, draft.notifyMimoLowThreshold,
+                             dark ? Color(255, 255, 105, 0) : Color(255, 234, 88, 12), mimoThreshRect);
+        }
     }
 
     // =========================================================================
-    // PAGE 3: 趋势图表 (Multi-AI Remaining Quota Line Charts)
+    // PAGE 3: 数据统计 (4-AI 7-Day / 30-Day Usage Statistics Hub)
     // =========================================================================
     else if (page == 3) {
         float hy = y;
-        pageHeader(L"趋势图表", L"实时记录并绘制 Gemini、Claude、Codex 剩余额度折线图与 DeepSeek 当日每小时消耗。");
-        RectF clrBtn(cx + cw - pxf(84), hy + pxf(2), pxf(84), pxf(26));
-        drawPanel(g, clrBtn, pxf(6), hoverId == IdTrendClear ? pal.active : pal.hover, pal.border);
-        drawUiText(g, L"清空历史", clrBtn, pxf(11.5), pal.ink, false, true);
-        addHit(IdTrendClear, clrBtn, 0);
+        std::wstring subLine;
+        if (statsPlatform == 0) {
+            subLine = statsQuotaMode
+                ? L"本地采样累计每日周额度消耗（最多保留 35 天，不依赖网络）。"
+                : L"离线解析 ~/.gemini/antigravity/brain/*/transcript.jsonl（增量缓存，零网络）。";
+        } else if (statsPlatform == 1) {
+            subLine = statsQuotaMode
+                ? L"自动结合 ~/.codex/sessions 历史 rate_limits 与本地采样还原近 30 日周额度消耗。"
+                : L"离线解析 ~/.codex/sessions/**/*.jsonl（增量缓存，零网络）。";
+        } else if (statsPlatform == 2) {
+            subLine = statsRange == 30
+                ? L"DeepSeek 官方接口按需查询近 30 日账单与模型明细（缓存 5 分钟）。"
+                : L"DeepSeek 官方接口近 7 日每日消费与模型明细（北京时间 0 点切日）。";
+        } else {
+            subLine = statsRange == 30
+                ? L"小米 MiMo 官方财务接口按需查询近 30 日账单与模型明细（缓存 5 分钟）。"
+                : L"小米 MiMo 官方财务接口近 7 日每日消费与模型明细（零推理 Token 消耗）。";
+        }
+        pageHeader(L"数据统计", subLine);
 
-        // Series pills + Window toggle + Reference line toggle
-        const wchar_t *sNames[5] = {L"全部对比", L"Gemini", L"Claude", L"Codex", L"DeepSeek"};
+        // Top-right controls: [近 7 天 | 近 30 天] + [↻]
+        RectF rfBtn(cx + cw - pxf(30), hy + pxf(2), pxf(30), pxf(26));
+        drawPanel(g, rfBtn, pxf(6), hoverId == IdStatsRefresh ? pal.active : pal.hover, pal.border);
+        drawUiText(g, L"↻", rfBtn, pxf(13), pal.ink, true, true);
+        addHit(IdStatsRefresh, rfBtn, 0);
+
+        RectF r30(rfBtn.X - pxf(66), hy + pxf(2), pxf(60), pxf(26));
+        RectF r7(r30.X - pxf(58), hy + pxf(2), pxf(56), pxf(26));
+        drawPanel(g, r7, pxf(6), statsRange == 7 ? Color(65, 59, 130, 246) : pal.card, statsRange == 7 ? pal.accent : pal.border);
+        drawPanel(g, r30, pxf(6), statsRange == 30 ? Color(65, 59, 130, 246) : pal.card, statsRange == 30 ? pal.accent : pal.border);
+        drawUiText(g, L"近 7 天", r7, pxf(11), statsRange == 7 ? pal.ink : pal.secondary, statsRange == 7, true);
+        drawUiText(g, L"近 30 天", r30, pxf(11), statsRange == 30 ? pal.ink : pal.secondary, statsRange == 30, true);
+        addHit(IdStatsRange7, r7, 0);
+        addHit(IdStatsRange30, r30, 0);
+
+        // Row 1: Platform tabs (Antigravity / Codex / DeepSeek / MiMo) + [Token | 周额度 %] toggle for AGY/CDX
+        const wchar_t *pNames[4] = {L"Antigravity", L"Codex", L"DeepSeek", L"MiMo"};
+        const Color pAcc[4] = {
+            dark ? Color(255, 56, 189, 248) : Color(255, 37, 99, 235),
+            dark ? Color(255, 52, 211, 153) : Color(255, 5, 150, 105),
+            dark ? Color(255, 99, 102, 241) : Color(255, 79, 70, 229),
+            dark ? Color(255, 255, 105, 0)  : Color(255, 234, 88, 12)
+        };
         float px0 = cx;
-        for (int i = 0; i < 5; ++i) {
-            float pw = pxf(i == 0 || i == 4 ? 72 : 60);
+        for (int i = 0; i < 4; ++i) {
+            float pw = pxf(i == 0 ? 86 : (i == 2 ? 78 : 64));
             RectF pr(px0, y, pw, pxf(26));
-            bool sel = (trendSeries == i);
-            drawPanel(g, pr, pxf(6), sel ? Color(65, 59, 130, 246) : pal.card, sel ? pal.accent : pal.border);
-            drawUiText(g, sNames[i], pr, pxf(11.5), sel ? pal.ink : pal.secondary, sel, true);
-            addHit(IdTrendAll + i, pr, 0);
+            bool sel = (statsPlatform == i);
+            Color fill = sel ? Color(dark ? 62 : 225, pAcc[i].GetR(), pAcc[i].GetG(), pAcc[i].GetB())
+                             : (hoverId == IdStatsPlatBase + i ? pal.hover : pal.card);
+            Color edge = sel ? pAcc[i] : pal.border;
+            Color txt = sel ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+            drawPanel(g, pr, pxf(6), fill, edge);
+            drawUiText(g, pNames[i], pr, pxf(11.5), txt, sel, true);
+            addHit(IdStatsPlatBase + i, pr, 0);
             px0 += pw + pxf(6);
         }
 
-        if (trendSeries != 4) {
-            RectF w5(cx + cw - pxf(206), y, pxf(56), pxf(26));
-            RectF w7(cx + cw - pxf(148), y, pxf(62), pxf(26));
-            RectF rf(cx + cw - pxf(80), y, pxf(80), pxf(26));
-            drawPanel(g, w5, pxf(5), !trendWeekly ? pal.active : pal.card, pal.border);
-            drawPanel(g, w7, pxf(5), trendWeekly ? pal.active : pal.card, pal.border);
-            drawPanel(g, rf, pxf(5), trendRefLine ? Color(48, 96, 165, 250) : pal.card, trendRefLine ? pal.accent : pal.border);
-            drawUiText(g, L"5 小时", w5, pxf(11), !trendWeekly ? pal.ink : pal.muted, !trendWeekly, true);
-            drawUiText(g, L"每周 7d", w7, pxf(11), trendWeekly ? pal.ink : pal.muted, trendWeekly, true);
-            drawUiText(g, L"均匀参考线", rf, pxf(11), trendRefLine ? pal.ink : pal.muted, false, true);
-            addHit(IdTrendWin5h, w5, 0);
-            addHit(IdTrendWin7d, w7, 0);
-            addHit(IdTrendRef, rf, 0);
+        if (statsPlatform == 0 || statsPlatform == 1) {
+            RectF mPct(cx + cw - pxf(68), y, pxf(68), pxf(26));
+            RectF mTok(mPct.X - pxf(74), y, pxf(72), pxf(26));
+            Color acc = (statsPlatform == 1 && statsQuotaMode)
+                ? (dark ? Color(255, 56, 189, 248) : Color(255, 2, 132, 199))
+                : pAcc[statsPlatform];
+            Color actFill(dark ? 64 : 225, acc.GetR(), acc.GetG(), acc.GetB());
+            Color actTxt = dark ? pal.ink : Color(255, 255, 255, 255);
+            drawPanel(g, mTok, pxf(6), !statsQuotaMode ? actFill : pal.card, !statsQuotaMode ? acc : pal.border);
+            drawPanel(g, mPct, pxf(6), statsQuotaMode ? actFill : pal.card, statsQuotaMode ? acc : pal.border);
+            drawUiText(g, L"Token 用量", mTok, pxf(11), !statsQuotaMode ? actTxt : pal.secondary, !statsQuotaMode, true);
+            drawUiText(g, L"周额度 %", mPct, pxf(11), statsQuotaMode ? actTxt : pal.secondary, statsQuotaMode, true);
+            addHit(IdStatsMetricTok, mTok, 0);
+            addHit(IdStatsMetricPct, mPct, 0);
         }
-        y += pxf(38);
+        y += pxf(36);
 
-        // Chart container card
-        RectF chartCard(cx, y, cw, pxf(285));
-        drawPanel(g, chartCard, pxf(10), dark ? Color(95, 14, 17, 24) : Color(220, 242, 246, 252), pal.border);
-        RectF plot(chartCard.X + pxf(44), chartCard.Y + pxf(20), chartCard.Width - pxf(64), chartCard.Height - pxf(76));
-        trendPlotRect = {LONG(plot.X), LONG(plot.Y), LONG(plot.GetRight()), LONG(plot.GetBottom())};
+        // Prepare unified N-day bar dataset for currently selected platform & range
+        struct StatBarItem {
+            std::wstring label;
+            double valA = 0.0; // primary or Gemini
+            double valB = 0.0; // Claude (AGY only)
+            double total() const { return valA + valB; }
+            std::wstring topText;
+        };
+        std::vector<StatBarItem> bars;
+        std::wstring kpiTitle[3], kpiVal[3], kpiSub[3];
+        std::wstring statusNotice;
+        Color barColA = pAcc[statsPlatform];
+        Color barColB = dark ? Color(255, 251, 191, 36) : Color(255, 234, 88, 12);
+        Color hiInk = barColA;
+        if (statsPlatform == 1 && statsQuotaMode) {
+            barColA = dark ? Color(255, 56, 189, 248) : Color(255, 2, 132, 199);
+            hiInk = barColA;
+        }
+        if (dark && statsPlatform == 2) hiInk = Color(255, 165, 180, 252);
+        if (dark && statsPlatform == 3) hiInk = Color(255, 253, 186, 116);
 
-        if (trendSeries == 4) {
-            // DeepSeek 24h Spend Bar Chart + Model List Summary
-            auto bcur = app->dsh.billingCurrency();
-            std::array<int64_t, 24> hrs{};
-            if (auto it = app->dsh.hourly.find(bcur); it != app->dsh.hourly.end()) hrs = it->second;
-            int64_t peak = 1;
-            for (auto v : hrs) peak = std::max(peak, v);
-            float bw = (plot.Width - 23.f * pxf(4)) / 24.f;
-            for (int i = 0; i < 24; ++i) {
-                float bh = std::max(pxf(3), plot.Height * float(double(hrs[i]) / double(peak)));
-                Color bc = hrs[i] > 0 ? Color(220, 56, 189, 248) : Color(36, 255, 255, 255);
-                fillRound(g, RectF(plot.X + i * (bw + pxf(4)), plot.GetBottom() - bh, bw, bh), 2.f, bc);
-                if (i % 6 == 0 || i == 23)
-                    drawUiText(g, std::to_wstring(i) + L"h", RectF(plot.X + i * (bw + pxf(4)) - pxf(8), plot.GetBottom() + pxf(4), pxf(26), pxf(14)),
-                               pxf(10.5), pal.muted, false, true);
-            }
-            std::wstring foot = L"DeepSeek 余额 " + moneyLabel(app->dsh.primaryBalance(), app->dsh.currency()) +
-                                L"  ·  今日累计 " + moneyLabel(app->dsh.todayCost(bcur), bcur) +
-                                L"  ·  峰值/h " + moneyLabel(peak > 1 ? std::optional<int64_t>(peak) : std::nullopt, bcur);
-            drawUiText(g, foot, RectF(chartCard.X + pxf(14), chartCard.GetBottom() - pxf(28), chartCard.Width - pxf(28), pxf(18)),
-                       pxf(11.5), pal.secondary, false, false);
-        } else {
-            // Multi-AI Smooth Line Chart (Gemini / Claude / Codex)
-            Pen gridPen(Color(24, 255, 255, 255), 1.f);
-            for (int pct : {0, 25, 50, 75, 100}) {
-                float gy = plot.Y + plot.Height * float(1.0 - pct / 100.0);
-                g.DrawLine(&gridPen, plot.X, gy, plot.GetRight(), gy);
-                drawUiText(g, std::to_wstring(pct) + L"%", RectF(chartCard.X + pxf(4), gy - pxf(8), pxf(36), pxf(16)),
-                           pxf(10.5), pal.muted, false, false, true);
-            }
-            // Warning dashed threshold line (20% for 5h, 10% for 7d)
-            int warnPct = trendWeekly ? 10 : 20;
-            float wy = plot.Y + plot.Height * float(1.0 - warnPct / 100.0);
-            Pen warnPen(trendWeekly ? Color(140, 248, 113, 113) : Color(140, 251, 191, 36), 1.f);
-            warnPen.SetDashStyle(DashStyleDash);
-            g.DrawLine(&warnPen, plot.X, wy, plot.GetRight(), wy);
-            drawUiText(g, trendWeekly ? L"10% 耗尽预警" : L"20% 低额度预警",
-                       RectF(plot.GetRight() - pxf(96), wy - pxf(15), pxf(94), pxf(14)),
-                       pxf(10), trendWeekly ? pal.danger : pal.warn, false, false, true);
+        int nDays = (statsRange == 30) ? 30 : 7;
+        int startIdx = 30 - nDays;
 
-            // Uniform burn reference dashed line (100% -> 0%)
-            if (trendRefLine) {
-                Pen refPen(dark ? Color(75, 255, 255, 255) : Color(85, 15, 23, 42), 1.2f);
-                refPen.SetDashStyle(DashStyleDash);
-                g.DrawLine(&refPen, plot.X, plot.Y, plot.GetRight(), plot.GetBottom());
-            }
-
-            struct LineDef { std::string id; std::wstring name; Color col; };
-            std::string suf = trendWeekly ? "_7d" : "_5h";
-            std::vector<LineDef> lines;
-            if (trendSeries == 0 || trendSeries == 1) lines.push_back({"gemini" + suf, L"Gemini", dark ? Color(255, 96, 165, 250) : Color(255, 37, 99, 235)});
-            if (trendSeries == 0 || trendSeries == 2) lines.push_back({"claude" + suf, L"Claude", dark ? Color(255, 251, 191, 36) : Color(255, 217, 119, 6)});
-            if (trendSeries == 0 || trendSeries == 3) lines.push_back({"codex" + suf, L"Codex", dark ? Color(255, 52, 211, 153) : Color(255, 5, 150, 105)});
-
-            int64_t now = utcNow();
-            int64_t spanSec = int64_t(trendWeekly ? 10080 : 300) * 60;
-            int64_t tEnd = now + spanSec / 3;
-            int64_t tStart = tEnd - spanSec;
-            for (auto &ld : lines) {
-                if (auto *hs = app->history.find(ld.id); hs && hs->resetsAt > 0) {
-                    tEnd = hs->resetsAt;
-                    tStart = tEnd - int64_t(hs->windowMins > 0 ? hs->windowMins : (trendWeekly ? 10080 : 300)) * 60;
-                    break;
+        if (statsPlatform == 0 || statsPlatform == 1) {
+            const auto &ls = (statsPlatform == 0) ? app->agyStats : app->cdxStats;
+            bool isTok = !statsQuotaMode;
+            double sumA = 0, sumB = 0, otherSum = 0, peakVal = 0;
+            int activeDays = 0, peakIdx = 0;
+            int64_t totalCount = 0;
+            for (int i = 0; i < nDays; ++i) {
+                const auto &b = ls.days30[size_t(startIdx + i)];
+                StatBarItem it;
+                it.label = b.label;
+                if (isTok) {
+                    it.valA = double(b.groupATokens);
+                    it.valB = double(b.groupBTokens);
+                    it.topText = (b.totalTokens > 0) ? formatTokensCompact(b.totalTokens) : L"";
+                    otherSum += (b.quota7dA + b.quota7dB);
+                } else {
+                    it.valA = b.quota7dA;
+                    it.valB = b.quota7dB;
+                    it.topText = formatQuotaPctCompact(b.quota7dA + b.quota7dB);
+                    otherSum += double(b.totalTokens);
                 }
+                sumA += it.valA; sumB += it.valB; totalCount += b.count;
+                if (it.total() > 0.05) ++activeDays;
+                if (it.total() > peakVal) { peakVal = it.total(); peakIdx = i; }
+                bars.push_back(std::move(it));
             }
-
-            drawUiText(g, formatLocalTime(tStart, trendWeekly), RectF(plot.X, plot.GetBottom() + pxf(5), pxf(80), pxf(15)), pxf(10.5), pal.muted, false, false);
-            drawUiText(g, L"重置 " + formatLocalTime(tEnd, trendWeekly), RectF(plot.GetRight() - pxf(105), plot.GetBottom() + pxf(5), pxf(105), pxf(15)), pxf(10.5), pal.muted, false, false, true);
-
-            std::wstring hoverInfo;
-            int64_t hoverT = 0;
-            if (trendHoverX >= int(plot.X) && trendHoverX <= int(plot.GetRight())) {
-                double frac = double(trendHoverX - plot.X) / std::max(1.0, double(plot.Width));
-                hoverT = tStart + int64_t(frac * double(tEnd - tStart));
-                Pen crossPen(dark ? Color(95, 255, 255, 255) : Color(115, 15, 23, 42), 1.f);
-                crossPen.SetDashStyle(DashStyleDot);
-                g.DrawLine(&crossPen, float(trendHoverX), plot.Y, float(trendHoverX), plot.GetBottom());
-                hoverInfo = L"时间 " + formatLocalTime(hoverT, trendWeekly) + L"  ";
-            }
-
-            bool anyPoints = false;
-            for (auto &ld : lines) {
-                auto *hs = app->history.find(ld.id);
-                if (!hs || hs->points.empty()) continue;
-                anyPoints = true;
-                std::vector<PointF> pts;
-                for (auto &pt : hs->points) {
-                    double xf = std::clamp(double(pt.t - tStart) / std::max<double>(60.0, double(tEnd - tStart)), 0.0, 1.0);
-                    double yf = std::clamp(1.0 - pt.remaining / 100.0, 0.0, 1.0);
-                    pts.emplace_back(plot.X + float(xf) * plot.Width, plot.Y + float(yf) * plot.Height);
-                }
-                if (pts.size() >= 2) {
-                    Pen lp(ld.col, 2.4f);
-                    lp.SetStartCap(LineCapRound); lp.SetEndCap(LineCapRound); lp.SetLineJoin(LineJoinRound);
-                    g.DrawCurve(&lp, pts.data(), int(pts.size()), 0.25f);
-                }
-                SolidBrush dot(ld.col);
-                auto &last = pts.back();
-                g.FillEllipse(&dot, last.X - 3.5f, last.Y - 3.5f, 7.f, 7.f);
-
-                if (hoverT > 0) {
-                    // Find nearest sampled point
-                    const HistoryPoint *nearest = &hs->points.front();
-                    for (auto &pt : hs->points)
-                        if (std::abs(pt.t - hoverT) < std::abs(nearest->t - hoverT)) nearest = &pt;
-                    hoverInfo += ld.name + L" " + std::to_wstring(int(std::lround(nearest->remaining))) + L"%   ";
-                }
-            }
-
-            if (!anyPoints) {
-                drawUiText(g, L"正在积累本周期采样数据，刷新后将自动绘制折线图...", plot, pxf(12), pal.muted, false, true);
-            }
-
-            // Legend / Hover Readout Footer
-            std::wstring leg;
-            if (!hoverInfo.empty()) {
-                leg = hoverInfo;
+            double sumTot = sumA + sumB;
+            if (isTok) {
+                kpiTitle[0] = L"近 " + std::to_wstring(nDays) + L" 日总 Token";
+                kpiVal[0] = formatTokensCompact(int64_t(std::llround(sumTot)));
+                kpiSub[0] = statsPlatform == 0
+                    ? (L"Gemini " + formatTokensCompact(int64_t(std::llround(sumA))) + L" · Claude " + formatTokensCompact(int64_t(std::llround(sumB))))
+                    : (L"共 " + std::to_wstring(totalCount) + L" 次会话");
+                kpiTitle[1] = L"日均消耗";
+                kpiVal[1] = formatTokensCompact(int64_t(std::llround(sumTot / double(nDays))));
+                kpiSub[1] = L"活跃 " + std::to_wstring(activeDays) + L" / " + std::to_wstring(nDays) + L" 天";
+                kpiTitle[2] = L"峰值日";
+                kpiVal[2] = formatTokensCompact(int64_t(std::llround(peakVal)));
+                kpiSub[2] = (peakVal > 0 ? bars[size_t(peakIdx)].label : L"--") + L" · 区间周额度 -" + std::to_wstring(int(std::lround(otherSum))) + L"%";
             } else {
-                leg = L"● Gemini(蓝)   ● Claude(琥珀)   ● Codex(翠绿)   ·  移动鼠标至图上查看精确采样点";
+                kpiTitle[0] = L"近 " + std::to_wstring(nDays) + L" 日累计周额度";
+                kpiVal[0] = L"-" + std::to_wstring(int(std::lround(sumTot))) + L"%";
+                kpiSub[0] = statsPlatform == 0
+                    ? (L"Gemini -" + std::to_wstring(int(std::lround(sumA))) + L"% · Claude -" + std::to_wstring(int(std::lround(sumB))) + L"%")
+                    : (L"共 " + std::to_wstring(totalCount) + L" 次会话");
+                kpiTitle[1] = L"日均消耗";
+                wchar_t avgBuf[32]{};
+                swprintf_s(avgBuf, L"-%.1f%%", sumTot / double(nDays));
+                kpiVal[1] = avgBuf;
+                kpiSub[1] = L"活跃 " + std::to_wstring(activeDays) + L" / " + std::to_wstring(nDays) + L" 天";
+                kpiTitle[2] = L"峰值日";
+                kpiVal[2] = L"-" + std::to_wstring(int(std::lround(peakVal))) + L"%";
+                kpiSub[2] = (peakVal > 0.05 ? bars[size_t(peakIdx)].label : L"--") + L" · 同期 Token " + formatTokensCompact(int64_t(std::llround(otherSum)));
             }
-            drawUiText(g, leg, RectF(chartCard.X + pxf(14), chartCard.GetBottom() - pxf(28), chartCard.Width - pxf(28), pxf(18)),
-                       pxf(11), pal.secondary, false, false);
+        } else if (statsPlatform == 2) {
+            // DeepSeek 7d or 30d
+            std::string bcur = (statsRange == 30 && !app->dsh30.currency.empty()) ? app->dsh30.currency : app->dsh.billingCurrency();
+            std::vector<DeepSeekDailyPoint> srcDays;
+            if (statsRange == 30) {
+                if (app->dsh30Busy) statusNotice = L"正在从 DeepSeek 拉取近 30 日账单数据...";
+                else if (!app->dsh30.error.empty()) statusNotice = app->dsh30.error;
+                srcDays = app->dsh30.days;
+            } else {
+                if (auto it = app->dsh.daily7.find(bcur); it != app->dsh.daily7.end()) srcDays = it->second;
+                if (srcDays.empty() && !app->dsh.balanceError.empty()) statusNotice = app->dsh.balanceError;
+            }
+            int64_t sumC = 0, peakC = 0;
+            int activeDays = 0, peakIdx = 0;
+            for (int i = 0; i < int(srcDays.size()); ++i) {
+                StatBarItem it;
+                it.label = srcDays[size_t(i)].label;
+                it.valA = double(srcDays[size_t(i)].consumed);
+                it.topText = srcDays[size_t(i)].consumed > 0 ? moneyLabel(srcDays[size_t(i)].consumed, bcur) : L"";
+                sumC += srcDays[size_t(i)].consumed;
+                if (srcDays[size_t(i)].consumed > 0) ++activeDays;
+                if (srcDays[size_t(i)].consumed > peakC) { peakC = srcDays[size_t(i)].consumed; peakIdx = i; }
+                bars.push_back(std::move(it));
+            }
+            int denom = std::max(1, int(bars.size()));
+            kpiTitle[0] = L"近 " + std::to_wstring(nDays) + L" 日总消费";
+            kpiVal[0] = moneyLabel(sumC, bcur);
+            kpiSub[0] = L"活跃 " + std::to_wstring(activeDays) + L" / " + std::to_wstring(denom) + L" 天";
+            kpiTitle[1] = L"日均消费";
+            kpiVal[1] = moneyLabel(sumC / denom, bcur);
+            kpiSub[1] = L"北京时间 0 点切日";
+            kpiTitle[2] = L"峰值日 / 当前余额";
+            kpiVal[2] = moneyLabel(peakC, bcur);
+            kpiSub[2] = (!bars.empty() && peakC > 0 ? bars[size_t(peakIdx)].label : L"--") +
+                        L" · 余额 " + moneyLabel(app->dsh.primaryBalance(), app->dsh.currency());
+        } else {
+            // Xiaomi MiMo 7d or 30d
+            std::string cur = (statsRange == 30 && !app->mimo30.currency.empty()) ? app->mimo30.currency : app->mimo.displayCurrency();
+            std::vector<MiMoDailyPoint> srcDays;
+            if (statsRange == 30) {
+                if (app->mimo30Busy) statusNotice = L"正在从小米开放平台拉取近 30 日账单数据...";
+                else if (!app->mimo30.error.empty()) statusNotice = app->mimo30.error;
+                srcDays = app->mimo30.days;
+            } else {
+                srcDays = app->mimo.daily7;
+                if (srcDays.empty() && !app->mimo.balanceError.empty()) statusNotice = app->mimo.balanceError;
+            }
+            int64_t sumC = 0, peakC = 0;
+            int activeDays = 0, peakIdx = 0;
+            for (int i = 0; i < int(srcDays.size()); ++i) {
+                StatBarItem it;
+                it.label = srcDays[size_t(i)].label;
+                it.valA = double(srcDays[size_t(i)].consumed);
+                it.topText = srcDays[size_t(i)].consumed > 0 ? moneyLabel(srcDays[size_t(i)].consumed, cur) : L"";
+                sumC += srcDays[size_t(i)].consumed;
+                if (srcDays[size_t(i)].consumed > 0) ++activeDays;
+                if (srcDays[size_t(i)].consumed > peakC) { peakC = srcDays[size_t(i)].consumed; peakIdx = i; }
+                bars.push_back(std::move(it));
+            }
+            int denom = std::max(1, int(bars.size()));
+            kpiTitle[0] = L"近 " + std::to_wstring(nDays) + L" 日总消费";
+            kpiVal[0] = moneyLabel(sumC, cur);
+            kpiSub[0] = L"活跃 " + std::to_wstring(activeDays) + L" / " + std::to_wstring(denom) + L" 天";
+            kpiTitle[1] = L"日均消费";
+            kpiVal[1] = moneyLabel(sumC / denom, cur);
+            kpiSub[1] = L"小米开放平台财务口径";
+            kpiTitle[2] = L"峰值日 / 可用余额";
+            kpiVal[2] = moneyLabel(peakC, cur);
+            kpiSub[2] = (!bars.empty() && peakC > 0 ? bars[size_t(peakIdx)].label : L"--") +
+                        L" · 余额 " + moneyLabel(app->mimo.totalAvailable, app->mimo.displayCurrency());
         }
-        y += pxf(296);
+
+        if (statsSelectedDay >= int(bars.size())) statsSelectedDay = -1;
+
+        // Row 2: 3 KPI Summary Cards
+        float kGap = pxf(8);
+        float kW = (cw - kGap * 2.f) / 3.f;
+        float kH = pxf(62);
+        for (int i = 0; i < 3; ++i) {
+            RectF kr(cx + float(i) * (kW + kGap), y, kW, kH);
+            drawPanel(g, kr, pxf(8), pal.card, pal.border);
+            drawUiText(g, kpiTitle[i], RectF(kr.X + pxf(10), kr.Y + pxf(6), kr.Width - pxf(20), pxf(14)), pxf(10.5), pal.muted, false, false);
+            drawUiText(g, kpiVal[i], RectF(kr.X + pxf(10), kr.Y + pxf(21), kr.Width - pxf(20), pxf(21)), pxf(16), hiInk, true, false);
+            drawUiText(g, kpiSub[i], RectF(kr.X + pxf(10), kr.Y + pxf(43), kr.Width - pxf(20), pxf(14)), pxf(10), pal.secondary, false, false);
+        }
+        y += kH + pxf(10);
+
+        // Row 3: Interactive 7-day / 30-day Bar Chart Card
+        float chartH = pxf(176);
+        RectF chartCard(cx, y, cw, chartH);
+        drawPanel(g, chartCard, pxf(10), dark ? Color(95, 14, 17, 24) : Color(220, 242, 246, 252), pal.border);
+        drawUiText(g, std::wstring(pNames[statsPlatform]) + L" · 近 " + std::to_wstring(nDays) + L" 日" +
+                      (statsPlatform < 2 ? (statsQuotaMode ? L"周额度消耗" : L" Token 用量") : L"每日消费"),
+                   RectF(chartCard.X + pxf(12), chartCard.Y + pxf(8), chartCard.Width * 0.48f, pxf(16)), pxf(11.5), pal.ink, true, false);
+        int hovBarIdx = (hoverId >= IdStatsBarBase && hoverId < IdStatsBarBase + int(bars.size()))
+            ? (hoverId - IdStatsBarBase) : -1;
+        std::wstring rightHint;
+        bool hiRight = false;
+        if (hovBarIdx >= 0) {
+            const auto &hb = bars[size_t(hovBarIdx)];
+            rightHint = L"悬停：" + hb.label + L" · " + (hb.topText.empty() ? L"0" : hb.topText) + L"（点击锁定明细）";
+            hiRight = true;
+        } else {
+            rightHint = nDays == 30 ? L"30 天自动标峰值/选中日 · 悬停查看每日" : L"非 0 柱顶标数值 · 点击柱子看单日";
+        }
+        drawUiText(g, rightHint,
+                   RectF(chartCard.X + chartCard.Width * 0.42f, chartCard.Y + pxf(8), chartCard.Width * 0.58f - pxf(12), pxf(16)),
+                   pxf(10.2), hiRight ? hiInk : pal.muted, hiRight, false, true);
+
+        RectF plot(chartCard.X + pxf(14), chartCard.Y + pxf(44), chartCard.Width - pxf(28), chartH - pxf(72));
+        if (!statusNotice.empty() && bars.empty()) {
+            drawUiText(g, statusNotice, plot, pxf(12), pal.warn, false, true);
+        } else if (!bars.empty()) {
+            double peak = 0.0001;
+            int peakIdx = -1;
+            for (int i = 0; i < int(bars.size()); ++i) {
+                if (bars[size_t(i)].total() > peak) { peak = bars[size_t(i)].total(); peakIdx = i; }
+            }
+            int cnt = int(bars.size());
+            float gap = (cnt <= 7) ? pxf(14) : pxf(3);
+            float bw = std::max(pxf(4), (plot.Width - gap * float(cnt - 1)) / float(cnt));
+            Color idleCol = dark ? Color(36, 255, 255, 255) : Color(42, 15, 23, 42);
+            Color pastA(dark ? 172 : 178, barColA.GetR(), barColA.GetG(), barColA.GetB());
+            Color pastB(dark ? 180 : 188, barColB.GetR(), barColB.GetG(), barColB.GetB());
+
+            for (int i = 0; i < cnt && i < 30; ++i) {
+                const auto &b = bars[size_t(i)];
+                double tot = b.total();
+                bool isToday = (i == cnt - 1);
+                bool isSel = (statsSelectedDay == i);
+                bool isHov = (hoverId == IdStatsBarBase + i);
+                float bx = plot.X + float(i) * (bw + gap);
+                RectF hitR(bx - (cnt <= 7 ? pxf(3) : pxf(1)), plot.Y - pxf(14),
+                           bw + (cnt <= 7 ? pxf(6) : pxf(2)), plot.Height + pxf(32));
+                addHit(IdStatsBarBase + i, hitR, 0);
+
+                if (isSel) {
+                    Color sBg(dark ? 42 : 28, barColA.GetR(), barColA.GetG(), barColA.GetB());
+                    Color sBd(dark ? 145 : 155, barColA.GetR(), barColA.GetG(), barColA.GetB());
+                    drawPanel(g, hitR, pxf(4), sBg, sBd);
+                } else if (isHov) {
+                    fillRound(g, hitR, pxf(4), pal.hover);
+                }
+
+                float bh = (tot > 0.05) ? std::max(pxf(4), plot.Height * float(tot / peak)) : pxf(2.5);
+                float by = plot.GetBottom() - bh;
+                if (tot <= 0.05) {
+                    fillRound(g, RectF(bx, by, bw, bh), 2.f, idleCol);
+                } else if (statsPlatform == 0 && b.valB > 0.05 && b.valA > 0.05) {
+                    float hB = std::max(pxf(2.5), bh * float(b.valB / tot));
+                    float hA = std::max(pxf(2.5), bh - hB);
+                    fillRound(g, RectF(bx, plot.GetBottom() - hA, bw, hA), 1.5f, (isToday || isSel || isHov) ? barColA : pastA);
+                    fillRound(g, RectF(bx, plot.GetBottom() - hA - hB, bw, hB), 2.5f, (isToday || isSel || isHov) ? barColB : pastB);
+                } else if (statsPlatform == 0 && b.valB > 0.05) {
+                    fillRound(g, RectF(bx, by, bw, bh), 2.5f, (isToday || isSel || isHov) ? barColB : pastB);
+                } else {
+                    fillRound(g, RectF(bx, by, bw, bh), 2.5f, (isToday || isSel || isHov) ? barColA : pastA);
+                }
+
+                // Value above bar: all non-zero for 7d; peak/selected/hovered for 30d to prevent overlap
+                bool showVal = !b.topText.empty() &&
+                               (cnt <= 7 || isSel || isHov || (statsSelectedDay < 0 && i == peakIdx));
+                if (showVal) {
+                    float lw = std::max(bw + pxf(10), pxf(48));
+                    float lx = std::clamp(bx + bw * 0.5f - lw * 0.5f, chartCard.X + pxf(4), chartCard.GetRight() - pxf(4) - lw);
+                    drawUiText(g, b.topText, RectF(lx, by - pxf(15), lw, pxf(13)),
+                               pxf(9.8), (isToday || isSel || isHov) ? hiInk : pal.secondary, (isToday || isSel || isHov), true);
+                }
+
+                // X-axis date labels: all for 7d; every 5 days + today + selected for 30d
+                bool showTick = (cnt <= 7) || (i == 0 || i == cnt - 1 || i % 5 == 0 || isSel);
+                if (showTick) {
+                    float tw = std::max(bw + pxf(8), pxf(36));
+                    float tx = std::clamp(bx + bw * 0.5f - tw * 0.5f, chartCard.X + pxf(4), chartCard.GetRight() - pxf(4) - tw);
+                    drawUiText(g, b.label, RectF(tx, plot.GetBottom() + pxf(5), tw, pxf(14)),
+                               pxf(9.8), (isToday || isSel) ? hiInk : pal.muted, (isToday || isSel), true);
+                }
+            }
+            if (!statusNotice.empty()) {
+                drawUiText(g, statusNotice, RectF(chartCard.X + pxf(12), chartCard.Y + pxf(25), chartCard.Width - pxf(24), pxf(15)),
+                           pxf(10.5), pal.warn, false, false);
+            }
+        }
+        y += chartH + pxf(10);
+
+        // Row 4: Per-Model Detail Card (Selected Day or Range Summary)
+        bool hasDay = (statsSelectedDay >= 0 && statsSelectedDay < int(bars.size()));
+        std::wstring dTitle = hasDay
+            ? (bars[size_t(statsSelectedDay)].label + L" 当日明细（再点高亮柱恢复区间汇总）")
+            : (L"近 " + std::to_wstring(nDays) + L" 天模型汇总（点击上方柱子看单日明细）");
+
+        struct DetailRow {
+            std::wstring name;
+            std::wstring rightStat;
+            std::wstring subLine;
+            Color nameCol;
+        };
+        std::vector<DetailRow> dRows;
+        Color claudeInk = dark ? Color(255, 252, 211, 77) : Color(255, 194, 65, 12);
+
+        if (statsPlatform == 0 || statsPlatform == 1) {
+            const auto &ls = (statsPlatform == 0) ? app->agyStats : app->cdxStats;
+            if (!statsQuotaMode) {
+                const auto &models = hasDay
+                    ? ls.days30[size_t(startIdx + statsSelectedDay)].models
+                    : (nDays == 30 ? ls.models30 : ls.models7);
+                for (const auto &m : models) {
+                    DetailRow r;
+                    r.name = wide(m.name);
+                    r.nameCol = (statsPlatform == 0 && m.isClaudeGroup) ? claudeInk : hiInk;
+                    r.rightStat = formatTokensCompact(m.total) + L" · " + std::to_wstring(m.count) + (statsPlatform == 0 ? L" 次" : L" 会话");
+                    r.subLine = L"新输入 " + formatTokensCompact(m.freshInput) + L" / 缓存命中 " +
+                                formatTokensCompact(m.cacheRead) + L" / 输出 " + formatTokensCompact(m.output);
+                    dRows.push_back(std::move(r));
+                }
+            } else {
+                double g7 = 0, c7 = 0, g5 = 0, c5 = 0;
+                int64_t cnt = 0, tok = 0;
+                if (hasDay) {
+                    const auto &b = ls.days30[size_t(startIdx + statsSelectedDay)];
+                    g7 = b.quota7dA; c7 = b.quota7dB; g5 = b.quota5hA; c5 = b.quota5hB; cnt = b.count; tok = b.totalTokens;
+                } else {
+                    for (int i = startIdx; i < 30; ++i) {
+                        g7 += ls.days30[size_t(i)].quota7dA; c7 += ls.days30[size_t(i)].quota7dB;
+                        g5 += ls.days30[size_t(i)].quota5hA; c5 += ls.days30[size_t(i)].quota5hB;
+                        cnt += ls.days30[size_t(i)].count; tok += ls.days30[size_t(i)].totalTokens;
+                    }
+                }
+                if (statsPlatform == 0) {
+                    dRows.push_back({L"Gemini 模型组", L"周额度 -" + std::to_wstring(int(std::lround(g7))) + L"%",
+                                     L"5 小时窗口累计消耗 -" + std::to_wstring(int(std::lround(g5))) + L"%", hiInk});
+                    dRows.push_back({L"Claude / GPT 组", L"周额度 -" + std::to_wstring(int(std::lround(c7))) + L"%",
+                                     L"5 小时窗口累计消耗 -" + std::to_wstring(int(std::lround(c5))) + L"% · 同期总 Token " + formatTokensCompact(tok), claudeInk});
+                } else {
+                    dRows.push_back({L"Codex 每周额度", L"-" + std::to_wstring(int(std::lround(g7))) + L"% · " + std::to_wstring(cnt) + L" 会话",
+                                     L"5 小时窗口累计 -" + std::to_wstring(int(std::lround(g5))) + L"% · 同期总 Token " + formatTokensCompact(tok), hiInk});
+                }
+            }
+        } else if (statsPlatform == 2) {
+            std::string bcur = (statsRange == 30 && !app->dsh30.currency.empty()) ? app->dsh30.currency : app->dsh.billingCurrency();
+            const std::vector<DeepSeekModel> &models = (statsRange == 30)
+                ? (hasDay && statsSelectedDay < 30 ? app->dsh30.modelsByDay[size_t(statsSelectedDay)] : app->dsh30.models)
+                : (hasDay && statsSelectedDay < 7 ? app->dsh.modelsByDay[size_t(statsSelectedDay)] : app->dsh.models);
+            for (const auto &m : models) {
+                auto it = m.costs.find(bcur);
+                std::optional<int64_t> mc = (it != m.costs.end()) ? std::optional<int64_t>(it->second) : std::nullopt;
+                DetailRow r;
+                r.name = wide(m.name);
+                r.nameCol = hiInk;
+                r.rightStat = moneyLabel(mc, bcur) + L" · " + std::to_wstring(m.requests) + L" 次";
+                r.subLine = L"缓存命中 " + compactCount(m.hit) + L" / 未命中 " + compactCount(m.miss) + L" · 输出 " + compactCount(m.output);
+                dRows.push_back(std::move(r));
+            }
+        } else {
+            std::string cur = (statsRange == 30 && !app->mimo30.currency.empty()) ? app->mimo30.currency : app->mimo.displayCurrency();
+            const std::vector<MiMoModelUsage> &models = (statsRange == 30)
+                ? (hasDay && statsSelectedDay < 30 ? app->mimo30.modelsByDay[size_t(statsSelectedDay)] : app->mimo30.models)
+                : (hasDay && statsSelectedDay < 7 ? app->mimo.modelsByDay[size_t(statsSelectedDay)] : app->mimo.models);
+            for (const auto &m : models) {
+                std::string mcur = m.currency.empty() ? cur : m.currency;
+                DetailRow r;
+                r.name = wide(m.name);
+                r.nameCol = hiInk;
+                r.rightStat = moneyLabel(m.consumed, mcur) + L" · " + std::to_wstring(m.requests) + L" 次";
+                r.subLine = (m.resourceType == "plugin")
+                    ? L"插件调用"
+                    : (L"缓存命中 " + moneyLabel(m.cacheHit, mcur) + L" / 未命中 " + moneyLabel(m.cacheMiss, mcur));
+                dRows.push_back(std::move(r));
+            }
+        }
+
+        float rowH = pxf(40);
+        float detailCardH = pxf(34) + (dRows.empty() ? pxf(34) : float(dRows.size()) * rowH + pxf(4));
+        RectF detailCard(cx, y, cw, detailCardH);
+        drawPanel(g, detailCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, dTitle, RectF(detailCard.X + pxf(12), detailCard.Y + pxf(8), detailCard.Width - pxf(24), pxf(16)),
+                   pxf(11.5), hasDay ? hiInk : pal.ink, true, false);
+        float ry = detailCard.Y + pxf(30);
+        if (dRows.empty()) {
+            drawUiText(g, hasDay ? L"当日无消耗记录" : L"该区间暂无模型消耗明细",
+                       RectF(detailCard.X + pxf(12), ry, detailCard.Width - pxf(24), pxf(26)), pxf(11.5), pal.muted, false, true);
+        } else {
+            for (const auto &dr : dRows) {
+                RectF mr(detailCard.X + pxf(10), ry, detailCard.Width - pxf(20), rowH - pxf(5));
+                fillRound(g, mr, pxf(6), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                drawUiText(g, dr.name, RectF(mr.X + pxf(8), mr.Y + pxf(3), mr.Width * 0.56f, pxf(15)), pxf(11.5), dr.nameCol, true, false);
+                drawUiText(g, dr.rightStat, RectF(mr.X + mr.Width * 0.52f, mr.Y + pxf(3), mr.Width * 0.48f - pxf(8), pxf(15)),
+                           pxf(11), pal.ink, false, false, true);
+                drawUiText(g, dr.subLine, RectF(mr.X + pxf(8), mr.Y + pxf(19), mr.Width - pxf(16), pxf(14)), pxf(10.2), pal.muted, false, false);
+                ry += rowH;
+            }
+        }
+        y += detailCardH + pxf(12);
     }
 
     // =========================================================================
     // PAGE 4: Antigravity (AGY)
     // =========================================================================
     else if (page == 4) {
-        pageHeader(L"Antigravity (AGY)", L"任务栏精简显示 Gemini 5h/7d，悬浮卡完整展示 Gemini + Claude 四条额度与 AI Credits。");
-        drawToggleRow(IdAgyEnable, L"启用 Antigravity 额度监控", L"与悬浮卡顶部 AGY 开关同步（三项不可全关）。", draft.agyEnabled);
+        pageHeader(L"Antigravity (AGY)", L"任务栏精简显示 Gemini 5h/7d，悬浮卡完整展示 Gemini + Claude 四条额度、AI Credits 与可选 7 日统计。");
+        drawToggleRow(IdAgyEnable, L"启用 Antigravity 额度监控", L"与悬浮卡顶部 AGY 开关同步（四项不可全关）。", draft.agyEnabled);
         drawDropdownRow(IdAgyFollow, L"显示时机", L"可始终常驻，或仅在 Antigravity 桌面端运行时显现。",
                         draft.agyFollowApp ? L"跟随 Antigravity 运行" : L"始终常驻显示");
         drawToggleRow(IdAgy5h, L"任务栏显示 Gemini 5 小时额度", L"控制任务栏主条上的 5h 槽位。", draft.agyShow5h);
         drawToggleRow(IdAgy7d, L"任务栏显示 Gemini 每周额度", L"控制任务栏主条上的 7d 槽位。", draft.agyShow7d);
         drawToggleRow(IdAgyCredits, L"悬浮卡显示 AI Credits 余额", L"开启后在 Antigravity 悬浮卡右上角展示实时 AI Credits 余额。", draft.agyShowCredits);
+        drawToggleRow(IdAgyShowStats, L"开启任务栏浮窗数据统计", L"关闭后毛玻璃浮窗不显示 7 日柱图与明细，且停止后台会话日志扫描。", draft.agyShowStats);
+        if (draft.agyShowStats) {
+            drawDropdownRow(IdAgyStatsMetric, L"浮窗默认统计指标", L"与毛玻璃卡片内 [Token | 额度%] 按钮双向同步。",
+                            draft.agyStatsMetric == "pct" ? L"周额度消耗 %" : L"Token 用量");
+        }
         std::wstring planVal = draft.agyPlanBadge == "auto" ? L"自动检测"
                              : (draft.agyPlanBadge == "none" ? L"隐藏徽章" : wide(draft.agyPlanBadge));
         drawDropdownRow(IdAgyPlan, L"订阅计划徽章", L"因 agy CLI 暂不返回订阅档位，可手动指定 Plus / Pro / Ultra 显示。", planVal);
@@ -690,7 +1129,7 @@ void SettingsWindow::render() {
     // PAGE 5: Codex (CDX)
     // =========================================================================
     else if (page == 5) {
-        pageHeader(L"Codex (CDX)", L"自动复用本机 Codex 桌面端自带的 codex.exe，支持切号热同步与重置卡监控。");
+        pageHeader(L"Codex (CDX)", L"自动复用本机 Codex 桌面端自带的 codex.exe，支持切号热同步、重置卡监控与可选 7 日统计。");
         drawToggleRow(IdCdxEnable, L"启用 Codex 额度监控", L"与悬浮卡顶部 CDX 开关同步（关闭后停用后台进程）。", draft.cdxEnabled);
         drawDropdownRow(IdCdxFollow, L"显示时机", L"默认始终常驻，也可跟随 ChatGPT / Codex 桌面进程启停。",
                         draft.cdxFollowApp ? L"跟随 ChatGPT / Codex 运行" : L"始终常驻显示");
@@ -698,6 +1137,11 @@ void SettingsWindow::render() {
         drawToggleRow(IdCdx7d, L"任务栏显示每周额度", L"与 5 小时额度可独立开关。", draft.cdxWeekVisible(app->cdx));
         drawActionRow(IdCdxPlanDef, L"按套餐自动选择", L"恢复 Plus 两项、Pro 系列仅周额度默认。", L"恢复套餐默认");
         drawToggleRow(IdCdxResetCards, L"悬浮卡显示重置卡与最近过期时间", L"0 张时自动隐藏；旧版 CLI 无过期字段时自动仅显示张数。", draft.cdxShowResetCards);
+        drawToggleRow(IdCdxShowStats, L"开启任务栏浮窗数据统计", L"关闭后毛玻璃浮窗不显示 7 日柱图与明细，且停止 ~/.codex/sessions 扫描。", draft.cdxShowStats);
+        if (draft.cdxShowStats) {
+            drawDropdownRow(IdCdxStatsMetric, L"浮窗默认统计指标", L"与毛玻璃卡片内 [Token | 额度%] 按钮双向同步。",
+                            draft.cdxStatsMetric == "pct" ? L"周额度消耗 %" : L"Token 用量");
+        }
         auto detectedC = findCodexBinary(draft.cdxPath);
         std::wstring cSub = detectedC.empty() ? L"未检测到 codex.exe，请手动指定" : L"当前使用：" + detectedC.wstring();
         drawActionRow(IdCdxBrowse, L"Codex CLI 路径", cSub, L"浏览...");
@@ -708,7 +1152,7 @@ void SettingsWindow::render() {
     // PAGE 6: DeepSeek (DSH)
     // =========================================================================
     else if (page == 6) {
-        pageHeader(L"DeepSeek (DSH)", L"显示账户余额、北京时间当日消费、每小时柱图及新版模型（deepseek-v4-pro / flash）明细。");
+        pageHeader(L"DeepSeek (DSH)", L"显示账户余额、北京时间当日消费、近 7 日柱图及新版模型（deepseek-v4-pro / flash）明细。");
         drawToggleRow(IdDshEnable, L"启用 DeepSeek (DSH) 监控", L"与悬浮卡顶部 DSH 开关同步，支持合体或独立拖动。", draft.dshEnabled);
         drawDropdownRow(IdDshFollow, L"显示时机", L"默认始终常驻，也可仅随 Harness 运行显示。",
                         draft.dshFollowHarness ? L"仅随 Harness 运行显示" : L"始终常驻显示");
@@ -729,16 +1173,38 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 7: 高级 (Advanced)
+    // PAGE 7: Xiaomi MiMo (Pay-As-You-Go)
     // =========================================================================
     else if (page == 7) {
+        pageHeader(L"小米 MiMo（按量付费）", L"通过小米开放平台官方财务接口实时展示可用余额、今日消费、近 7 日柱图及模型明细。");
+        drawToggleRow(IdMimoEnable, L"启用 MiMo 余额监控", L"与悬浮卡顶部 MiMo 开关同步；关闭后完全停止后台请求（0 唤醒）。", draft.mimoEnabled);
+        drawToggleRow(IdMimoIcon, L"显示小米橙色图标", L"关闭仅隐藏图标，保留余额与今日消费两行文字。", draft.mimoShowIcon);
+
+        std::wstring mState = !mimoStatus.empty() ? mimoStatus
+                              : (mimoCredential().empty() ? L"当前未保存 API Key；请在下方输入 sk-... 并点击保存测试"
+                                                          : L"已安全保存于 Windows 凭据管理器（输入框留空即保留）");
+        drawActionRow(IdMimoTest, L"MiMo 开放平台 API Key（sk-...）", mState, mimoTestBusy ? L"正在测试..." : L"保存并测试");
+        // Space reserved for native password EDIT box + Clear button on the right
+        RectF clrMimo(cx + cw - pxf(96), y + pxf(2), pxf(96), pxf(28));
+        drawPanel(g, clrMimo, pxf(6), hoverId == IdMimoClearCred ? pal.active : pal.hover, pal.border);
+        drawUiText(g, clearMimoCred ? L"将清除 Key" : L"清除 Key", clrMimo, pxf(12), clearMimoCred ? pal.warn : pal.ink, false, true);
+        addHit(IdMimoClearCred, clrMimo, 0);
+        y += pxf(42);
+
+        drawDropdownRow(IdMimoInterval, L"MiMo 刷新间隔", L"仅调用官方财务查询接口（零推理 Token 消耗），按 UTC 自然日聚合当日消费。", std::to_wstring(draft.mimoInterval / 60) + L" 分钟");
+    }
+
+    // =========================================================================
+    // PAGE 8: 高级 (Advanced)
+    // =========================================================================
+    else if (page == 8) {
         pageHeader(L"高级", L"全局手动刷新、配置与程序目录访问、退出与便携卸载。");
-        drawActionRow(IdAdvRefresh, L"立即刷新全部数据源", L"立刻同步刷新 Antigravity、Codex 与 DeepSeek 额度。", L"全部立即刷新");
+        drawActionRow(IdAdvRefresh, L"立即刷新全部数据源", L"立刻同步刷新 Antigravity、Codex、DeepSeek 与 MiMo 数据。", L"全部立即刷新");
         drawActionRow(IdAdvOpenDir, L"程序所在文件夹", L"在文件资源管理器中定位当前运行程序。", L"打开程序目录");
         drawActionRow(IdAdvOpenData, L"配置与历史数据目录", dataDirectory().wstring(), L"打开配置目录");
         drawActionRow(IdAdvUninstall, L"便携卸载程序", L"清理开机自启、配置与本程序，保留无关文件及软件本体。", L"卸载程序", true);
         drawActionRow(IdAdvExit, L"退出额度工具", L"停止任务栏显示、悬浮卡与全部后台监听。", L"退出工具", true);
-        drawUiText(g, L"AGY 与 Codex 复用本机官方登录态，不保存任何账号密码；DeepSeek 凭证单独存于 Windows 凭据管理器。",
+        drawUiText(g, L"AGY 与 Codex 复用本机官方登录态；DeepSeek 凭证与 MiMo API Key 均单独加密存于 Windows 凭据管理器。",
                    RectF(cx, y + pxf(6), cw, pxf(24)), pxf(11), pal.muted, false, false);
         y += pxf(34);
     }
@@ -843,13 +1309,10 @@ void SettingsWindow::handleSliderMove(POINT pt) {
 void SettingsWindow::handleHover(POINT pt) {
     int next = 0;
     for (auto &h : hits) if (PtInRect(&h.rect, pt)) { next = h.id; break; }
-    bool needRedraw = (next != hoverId);
-    hoverId = next;
-    if (page == 3) {
-        int nextX = PtInRect(&trendPlotRect, pt) ? pt.x : -1;
-        if (nextX != trendHoverX) { trendHoverX = nextX; needRedraw = true; }
+    if (next != hoverId) {
+        hoverId = next;
+        render();
     }
-    if (needRedraw) render();
 }
 
 void SettingsWindow::handleWheel(int delta) {
@@ -859,6 +1322,7 @@ void SettingsWindow::handleWheel(int delta) {
 }
 
 bool SettingsWindow::saveDraft() {
+    syncThresholdEditsToDraft();
     setStartup(startupDraft);
     configureAgyStatusLineHook(draft.agyUseStatusLine);
     if (tokenEdit) {
@@ -876,9 +1340,49 @@ bool SettingsWindow::saveDraft() {
             saveDeepSeekCredential(entered);
         }
     }
+    if (mimoKeyEdit) {
+        wchar_t buf[4096]{};
+        GetWindowTextW(mimoKeyEdit, buf, 4096);
+        auto entered = normalizeMiMoCredential(utf8(buf));
+        if (clearMimoCred) {
+            saveMiMoCredential("");
+        } else if (!entered.empty()) {
+            saveMiMoCredential(entered);
+            draft.mimoEnabled = true;
+        }
+    }
     app->applySettings(draft, true);
+    animPreviewStart = -1;
+    KillTimer(window, 2);
     ShowWindow(window, SW_HIDE);
     return true;
+}
+
+void SettingsWindow::startMiMoKeyTest() {
+    if (mimoTestBusy) return;
+    std::string candidate;
+    if (mimoKeyEdit) {
+        wchar_t buf[4096]{};
+        GetWindowTextW(mimoKeyEdit, buf, 4096);
+        candidate = normalizeMiMoCredential(utf8(buf));
+    }
+    if (candidate.empty()) candidate = mimoCredential();
+    if (candidate.empty()) {
+        mimoStatus = L"请先在下方输入框粘贴 sk-... API Key";
+        render();
+        return;
+    }
+    mimoTestBusy = true;
+    mimoTestStop = false;
+    mimoStatus = L"正在连接 api.xiaomimimo.com 验证余额...";
+    render();
+    if (mimoTestThread.joinable()) mimoTestThread.join();
+    HWND hwnd = window;
+    mimoTestThread = std::thread([this, hwnd, candidate]() {
+        auto st = readMiMo(candidate, mimoTestStop);
+        auto *res = new std::pair<std::string, MiMoState>(candidate, std::move(st));
+        if (!PostMessageW(hwnd, MsgMiMoTestDone, 0, reinterpret_cast<LPARAM>(res))) delete res;
+    });
 }
 
 void SettingsWindow::handleClick(POINT pt) {
@@ -890,8 +1394,29 @@ void SettingsWindow::handleClick(POINT pt) {
     POINT menuPt{hit->rect.left, hit->rect.bottom + 2};
     ClientToScreen(window, &menuPt);
 
-    if (id >= NavBase && id < NavBase + 8) { selectPage(id - NavBase); return; }
-    if (id == BtnCancel) { ShowWindow(window, SW_HIDE); return; }
+    if (id >= NavBase && id < NavBase + 9) { selectPage(id - NavBase); return; }
+    if (id >= IdStatsBarBase && id < IdStatsBarBase + 30) {
+        int idx = id - IdStatsBarBase;
+        statsSelectedDay = (statsSelectedDay == idx) ? -1 : idx;
+        render();
+        return;
+    }
+    if (id >= IdStatsPlatBase && id < IdStatsPlatBase + 4) {
+        statsPlatform = id - IdStatsPlatBase;
+        statsSelectedDay = -1;
+        if (statsPlatform == 0 || statsPlatform == 1)
+            app->refreshLocalStatsAsync(statsPlatform == 0, statsPlatform == 1);
+        else if (statsRange == 30)
+            app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3);
+        render();
+        return;
+    }
+    if (id == BtnCancel) {
+        animPreviewStart = -1;
+        KillTimer(window, 2);
+        ShowWindow(window, SW_HIDE);
+        return;
+    }
     if (id == BtnSave) { saveDraft(); return; }
     if (hit->type == 3) { activeSlider = id; SetCapture(window); handleSliderMove(pt); return; }
 
@@ -907,7 +1432,7 @@ void SettingsWindow::handleClick(POINT pt) {
             break;
         }
         case IdCombo: {
-            int c = showChoiceMenu(window, menuPt, {L"合体一条（AGY | CDX | DSH）", L"拆分为独立条（可互换）"}, draft.merged ? 0 : 1);
+            int c = showChoiceMenu(window, menuPt, {L"合体一条（AGY | CDX | DSH | MiMo）", L"拆分为独立条（可互换）"}, draft.merged ? 0 : 1);
             if (c >= 0) { draft.merged = (c == 0); render(); }
             break;
         }
@@ -925,7 +1450,11 @@ void SettingsWindow::handleClick(POINT pt) {
             draft.cdx5hColor = "#EF4444"; draft.cdx7dColor = "#38BDF8";
             render(); break;
         case IdWarnColor: draft.warnColoring = !draft.warnColoring; render(); break;
-        case IdPreviewAnim: animPreviewStart = int64_t(GetTickCount64()); render(); break;
+        case IdPreviewAnim:
+            animPreviewStart = int64_t(GetTickCount64());
+            SetTimer(window, 2, 33, nullptr);
+            render();
+            break;
         case IdShowIcons: draft.showBrandIcons = !draft.showBrandIcons; render(); break;
         case IdLetters: draft.letters = !draft.letters; render(); break;
         case IdShowRemaining: draft.prefMut().remaining = !draft.prefMut().remaining; render(); break;
@@ -957,13 +1486,54 @@ void SettingsWindow::handleClick(POINT pt) {
         case IdNotifyCardAdd: draft.notifyCardAdded = !draft.notifyCardAdded; render(); break;
         case IdNotifyCardTmr: draft.notifyCardTomorrow = !draft.notifyCardTomorrow; render(); break;
         case IdNotifyCard1h: draft.notifyCardOneHour = !draft.notifyCardOneHour; render(); break;
+        case IdNotifyDshLow:
+            syncThresholdEditsToDraft();
+            draft.notifyDshLowBalance = !draft.notifyDshLowBalance;
+            render();
+            break;
+        case IdNotifyMimoLow:
+            syncThresholdEditsToDraft();
+            draft.notifyMimoLowBalance = !draft.notifyMimoLowBalance;
+            render();
+            break;
+        case IdNotifyDshPresetBase + 0: case IdNotifyDshPresetBase + 1:
+        case IdNotifyDshPresetBase + 2: case IdNotifyDshPresetBase + 3: {
+            static const double vals[4] = {5.0, 10.0, 20.0, 50.0};
+            draft.notifyDshLowThreshold = vals[id - IdNotifyDshPresetBase];
+            loadThresholdEditsFromDraft();
+            render();
+            break;
+        }
+        case IdNotifyMimoPresetBase + 0: case IdNotifyMimoPresetBase + 1:
+        case IdNotifyMimoPresetBase + 2: case IdNotifyMimoPresetBase + 3: {
+            static const double vals[4] = {5.0, 10.0, 20.0, 50.0};
+            draft.notifyMimoLowThreshold = vals[id - IdNotifyMimoPresetBase];
+            loadThresholdEditsFromDraft();
+            render();
+            break;
+        }
 
-        case IdTrendAll: case IdTrendGem: case IdTrendCla: case IdTrendCdx: case IdTrendDsh:
-            trendSeries = id - IdTrendAll; render(); break;
-        case IdTrendWin5h: trendWeekly = false; render(); break;
-        case IdTrendWin7d: trendWeekly = true; render(); break;
-        case IdTrendRef: trendRefLine = !trendRefLine; render(); break;
-        case IdTrendClear: app->history.clear(); render(); break;
+        case IdStatsRange7:
+            statsRange = 7; statsSelectedDay = -1; render(); break;
+        case IdStatsRange30:
+            statsRange = 30; statsSelectedDay = -1;
+            if (statsPlatform == 0 || statsPlatform == 1)
+                app->refreshLocalStatsAsync(statsPlatform == 0, statsPlatform == 1);
+            else
+                app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3);
+            render(); break;
+        case IdStatsMetricTok:
+            statsQuotaMode = false; render(); break;
+        case IdStatsMetricPct:
+            statsQuotaMode = true; render(); break;
+        case IdStatsRefresh:
+            if (statsPlatform == 0 || statsPlatform == 1)
+                app->refreshLocalStatsAsync(true, true);
+            else if (statsRange == 30)
+                app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3, true);
+            else
+                app->refreshAll(true);
+            render(); break;
 
         case IdAgyEnable:
             if (draft.canToggleOff(BarKind::Agy) || !draft.agyEnabled) { draft.agyEnabled = !draft.agyEnabled; render(); }
@@ -976,6 +1546,12 @@ void SettingsWindow::handleClick(POINT pt) {
         case IdAgy5h: draft.agyShow5h = !draft.agyShow5h; render(); break;
         case IdAgy7d: draft.agyShow7d = !draft.agyShow7d; render(); break;
         case IdAgyCredits: draft.agyShowCredits = !draft.agyShowCredits; render(); break;
+        case IdAgyShowStats: draft.agyShowStats = !draft.agyShowStats; render(); break;
+        case IdAgyStatsMetric: {
+            int c = showChoiceMenu(window, menuPt, {L"Token 用量", L"周额度消耗 %"}, draft.agyStatsMetric == "pct" ? 1 : 0);
+            if (c >= 0) { draft.agyStatsMetric = (c == 1) ? "pct" : "tokens"; render(); }
+            break;
+        }
         case IdAgyPlan: {
             static const std::vector<std::string> vals{"Plus", "Pro", "Ultra", "Free", "auto", "none"};
             static const std::vector<std::wstring> lbls{L"Plus", L"Pro", L"Ultra", L"Free", L"自动检测", L"隐藏徽章"};
@@ -1012,6 +1588,12 @@ void SettingsWindow::handleClick(POINT pt) {
         case IdCdx7d: draft.cdxShow7d = !draft.cdxWeekVisible(app->cdx); render(); break;
         case IdCdxPlanDef: draft.cdxShow5h.reset(); draft.cdxShow7d.reset(); render(); break;
         case IdCdxResetCards: draft.cdxShowResetCards = !draft.cdxShowResetCards; render(); break;
+        case IdCdxShowStats: draft.cdxShowStats = !draft.cdxShowStats; render(); break;
+        case IdCdxStatsMetric: {
+            int c = showChoiceMenu(window, menuPt, {L"Token 用量", L"周额度消耗 %"}, draft.cdxStatsMetric == "pct" ? 1 : 0);
+            if (c >= 0) { draft.cdxStatsMetric = (c == 1) ? "pct" : "tokens"; render(); }
+            break;
+        }
         case IdCdxBrowse: if (browseExe(draft.cdxPath, L"选择 Codex CLI (codex.exe)")) render(); break;
         case IdCdxInterval: {
             int cur = 1;
@@ -1042,6 +1624,21 @@ void SettingsWindow::handleClick(POINT pt) {
             for (int i = 0; i < 3; ++i) if (DeepSeekIntervals[i] == draft.dshInterval) cur = i;
             int c = showChoiceMenu(window, menuPt, opts, cur);
             if (c >= 0) { draft.dshInterval = DeepSeekIntervals[c]; render(); }
+            break;
+        }
+
+        case IdMimoEnable:
+            if (draft.canToggleOff(BarKind::MiMo) || !draft.mimoEnabled) { draft.mimoEnabled = !draft.mimoEnabled; render(); }
+            break;
+        case IdMimoIcon: draft.mimoShowIcon = !draft.mimoShowIcon; render(); break;
+        case IdMimoTest: startMiMoKeyTest(); break;
+        case IdMimoClearCred: clearMimoCred = !clearMimoCred; render(); break;
+        case IdMimoInterval: {
+            int cur = 0;
+            std::vector<std::wstring> opts = {L"1 分钟", L"2 分钟", L"5 分钟"};
+            for (int i = 0; i < 3; ++i) if (DeepSeekIntervals[i] == draft.mimoInterval) cur = i;
+            int c = showChoiceMenu(window, menuPt, opts, cur);
+            if (c >= 0) { draft.mimoInterval = DeepSeekIntervals[c]; render(); }
             break;
         }
 
@@ -1138,9 +1735,13 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->handleWheel(GET_WHEEL_DELTA_WPARAM(wp));
             return 0;
         case WM_TIMER:
-            if (wp == 2 && self->animPreviewStart >= 0 && self->page == 0) {
-                if (int64_t(GetTickCount64()) - self->animPreviewStart > 700) self->animPreviewStart = -1;
-                self->render();
+            if (wp == 2) {
+                if (self->animPreviewStart < 0 || self->page != 0 ||
+                    int64_t(GetTickCount64()) - self->animPreviewStart > 700) {
+                    self->animPreviewStart = -1;
+                    KillTimer(h, 2);
+                }
+                if (self->page == 0) self->render();
             }
             return 0;
         case MsgTokenDone: {
@@ -1161,6 +1762,29 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->render();
             return 0;
         }
+        case MsgMiMoTestDone: {
+            std::unique_ptr<std::pair<std::string, MiMoState>> res(
+                reinterpret_cast<std::pair<std::string, MiMoState> *>(lp));
+            self->mimoTestBusy = false;
+            if (res && res->second.balanceError.empty()) {
+                try {
+                    saveMiMoCredential(res->first);
+                    self->clearMimoCred = false;
+                    self->draft.mimoEnabled = true;
+                    if (self->mimoKeyEdit) SetWindowTextW(self->mimoKeyEdit, L"");
+                    auto cur = res->second.displayCurrency();
+                    self->mimoStatus = L"连接成功并已保存！可用余额 " + moneyLabel(res->second.totalAvailable, cur) +
+                                       L" · 今日 " + moneyLabel(res->second.todayCost, cur);
+                    self->app->applySettings(self->draft, true);
+                } catch (...) {
+                    self->mimoStatus = L"凭据管理器写入失败";
+                }
+            } else if (res) {
+                self->mimoStatus = res->second.balanceError;
+            }
+            self->render();
+            return 0;
+        }
         case WM_CTLCOLOREDIT: {
             HDC dc = reinterpret_cast<HDC>(wp);
             bool dark = self->draft.effectiveDark();
@@ -1171,6 +1795,8 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return reinterpret_cast<LRESULT>(self->editBrush);
         }
         case WM_CLOSE:
+            self->animPreviewStart = -1;
+            KillTimer(h, 2);
             ShowWindow(h, SW_HIDE);
             return 0;
         case WM_ERASEBKGND:

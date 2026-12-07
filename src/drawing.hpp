@@ -1,6 +1,8 @@
 #pragma once
 #include "core.hpp"
 #include "deepseek.hpp"
+#include "mimo.hpp"
+#include "usage_stats.hpp"
 
 namespace aqb {
 
@@ -41,6 +43,7 @@ void drawGlyphText(Graphics &g, const std::wstring &text, RectF area, float size
 void drawAgyGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
 void drawCodexGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
 void drawDeepSeekGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
+void drawMiMoGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
 void releaseBrandIcons();
 
 // Taskbar widget layout & rendering
@@ -50,34 +53,54 @@ struct WidgetLayout {
 };
 
 WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &agy,
-                              const CodexState &cdx, const DeepSeekState &dsh,
+                              const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
                               int dpi, int taskbarHeight);
 
 void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
-                    const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
+                    const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
                     const SlotAnim &anim, int64_t nowMs, int dpi, bool hover, bool previewMode = false);
 
 // Interactive Acrylic Flyout Card hit-test rects
 struct FlyoutHitMap {
-    RECT chipAgy{}, chipCdx{}, chipDsh{};
+    RECT chipAgy{}, chipCdx{}, chipDsh{}, chipMimo{};
     RECT mergeSplitBtn{};
+    RECT agyDetailBtn{}, agyMetricTokBtn{}, agyMetricPctBtn{}, agyScrollArea{};
+    std::array<RECT, 7> agyBars{};
+    RECT cdxDetailBtn{}, cdxMetricTokBtn{}, cdxMetricPctBtn{}, cdxScrollArea{};
+    std::array<RECT, 7> cdxBars{};
     RECT dshDetailBtn{};
     RECT dshScrollArea{};
+    std::array<RECT, 7> dshBars{};
+    RECT mimoDetailBtn{};
+    RECT mimoScrollArea{};
+    std::array<RECT, 7> mimoBars{};
     RECT refreshBtn{};
+    int agyMaxScroll = 0;
+    int cdxMaxScroll = 0;
     int dshMaxScroll = 0;
+    int mimoMaxScroll = 0;
 };
 
 struct FlyoutMetrics {
-    int width = 390;
+    int width = 426;
     int height = 300;
 };
 
+struct FlyoutViewState {
+    bool showGuardToast = false;
+    int agyScroll = 0, cdxScroll = 0, dshScroll = 0, mimoScroll = 0;
+    int agySelectedDay = -1, cdxSelectedDay = -1, dshSelectedDay = -1, mimoSelectedDay = -1;
+    int hoverTarget = 0;
+};
+
 FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
-                            bool showGuardToast, int dpi);
+                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                            const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                            const FlyoutViewState &vs, int dpi, int maxWorkHeight = 0);
 
 void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, const Settings &s,
-                 const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh,
-                 bool showGuardToast, int dshScroll, int hoverTarget, int dpi, FlyoutHitMap &hits);
+                 const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                 const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                 const FlyoutViewState &vs, int dpi, FlyoutHitMap &hits);
 
 } // namespace aqb

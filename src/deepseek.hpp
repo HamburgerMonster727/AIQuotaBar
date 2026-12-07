@@ -20,11 +20,18 @@ struct DeepSeekHourUsage {
     int64_t hit = 0, miss = 0, output = 0, requests = 0;
 };
 
+struct DeepSeekDailyPoint {
+    std::wstring label; // L"MM/DD" or L"今日"
+    int64_t consumed = 0;
+};
+
 struct DeepSeekState {
     std::vector<DeepSeekBalance> balances;
     std::vector<DeepSeekModel> models;
+    std::array<std::vector<DeepSeekModel>, 7> modelsByDay;
     std::map<std::string, int64_t> costs;
     std::map<std::string, std::array<int64_t, 24>> hourly;
+    std::map<std::string, std::vector<DeepSeekDailyPoint>> daily7;
     std::array<DeepSeekHourUsage, 24> hourlyTokens{};
     int64_t day = 0, balanceAt = 0, costAt = 0, tokensAt = 0;
     std::wstring balanceError = L"等待读取";
@@ -48,8 +55,18 @@ void parseDeepSeekBalance(DeepSeekState &state, const json &value);
 void parseDeepSeekCosts(DeepSeekState &state, const json &value);
 void parseDeepSeekTokens(DeepSeekState &state, const json &value);
 
+struct DeepSeek30Data {
+    std::string currency = "CNY";
+    std::vector<DeepSeekDailyPoint> days; // 30 bars: 29 days ago -> today
+    std::vector<DeepSeekModel> models;    // 30-day aggregated
+    std::array<std::vector<DeepSeekModel>, 30> modelsByDay;
+    int64_t fetchedAt = 0;
+    std::wstring error;
+};
+
 using DeepSeekTransport = std::function<json(const std::wstring &, const std::wstring &, const std::string &, std::atomic<bool> &)>;
 DeepSeekState readDeepSeek(const std::string &token, std::atomic<bool> &stop, DeepSeekTransport transport = {}, int64_t now = utcNow());
+DeepSeek30Data readDeepSeek30Days(const std::string &token, std::atomic<bool> &stop, DeepSeekTransport transport = {}, int64_t now = utcNow());
 std::wstring validateDeepSeekCredential(const std::string &token, std::atomic<bool> &stop, DeepSeekTransport transport = {});
 
 std::string deepSeekCredential();

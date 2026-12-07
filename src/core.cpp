@@ -198,6 +198,11 @@ static int jInt(const json &j, const char *k, int def, int lo, int hi) {
     if (!j.contains(k) || !j[k].is_number_integer()) return def;
     return std::clamp(j[k].get<int>(), lo, hi);
 }
+static double jDbl(const json &j, const char *k, double def, double lo, double hi) {
+    if (!j.contains(k) || !j[k].is_number()) return def;
+    double v = j[k].get<double>();
+    return std::isfinite(v) ? std::clamp(v, lo, hi) : def;
+}
 static std::string jStr(const json &j, const char *k, const std::string &def) {
     return j.contains(k) && j[k].is_string() ? j[k].get<std::string>() : def;
 }
@@ -257,15 +262,23 @@ Settings Settings::fromJson(const json &j) {
     s.notifyCardAdded = jBool(j, "notifyCardAdded", true);
     s.notifyCardTomorrow = jBool(j, "notifyCardTomorrow", true);
     s.notifyCardOneHour = jBool(j, "notifyCardOneHour", true);
+    s.notifyDshLowBalance = jBool(j, "notifyDshLowBalance", true);
+    s.notifyDshLowThreshold = std::clamp(jDbl(j, "notifyDshLowThreshold", 5.0, 0.01, 99999.0), 0.01, 99999.0);
+    s.notifyMimoLowBalance = jBool(j, "notifyMimoLowBalance", true);
+    s.notifyMimoLowThreshold = std::clamp(jDbl(j, "notifyMimoLowThreshold", 5.0, 0.01, 99999.0), 0.01, 99999.0);
 
     s.agyEnabled = jBool(j, "agyEnabled", true);
     s.agyFollowApp = jBool(j, "agyFollowApp", false);
     s.agyShow5h = jBool(j, "agyShow5h", true);
     s.agyShow7d = jBool(j, "agyShow7d", true);
     s.agyShowCredits = jBool(j, "agyShowCredits", true);
+    s.agyShowStats = jBool(j, "agyShowStats", true);
+    s.agyStatsMetric = jStr(j, "agyStatsMetric", "tokens");
+    if (s.agyStatsMetric != "tokens" && s.agyStatsMetric != "pct") s.agyStatsMetric = "tokens";
+    s.agyDetailOpen = jBool(j, "agyDetailOpen", false);
     s.agyPlanBadge = jStr(j, "agyPlanBadge", "Pro");
     s.agyPath = wide(jStr(j, "agyPath", ""));
-    s.agyUseStatusLine = jBool(j, "agyUseStatusLine", true);
+    s.agyUseStatusLine = jBool(j, "agyUseStatusLine", false);
     s.agyInterval = jInt(j, "agyInterval", 30, 15, 300);
 
     s.cdxEnabled = jBool(j, "cdxEnabled", true);
@@ -273,6 +286,10 @@ Settings Settings::fromJson(const json &j) {
     if (j.contains("cdxShow5h") && j["cdxShow5h"].is_boolean()) s.cdxShow5h = j["cdxShow5h"].get<bool>();
     if (j.contains("cdxShow7d") && j["cdxShow7d"].is_boolean()) s.cdxShow7d = j["cdxShow7d"].get<bool>();
     s.cdxShowResetCards = jBool(j, "cdxShowResetCards", true);
+    s.cdxShowStats = jBool(j, "cdxShowStats", true);
+    s.cdxStatsMetric = jStr(j, "cdxStatsMetric", "tokens");
+    if (s.cdxStatsMetric != "tokens" && s.cdxStatsMetric != "pct") s.cdxStatsMetric = "tokens";
+    s.cdxDetailOpen = jBool(j, "cdxDetailOpen", false);
     s.cdxPath = wide(jStr(j, "cdxPath", ""));
     s.cdxInterval = jInt(j, "cdxInterval", 30, 15, 300);
 
@@ -281,6 +298,11 @@ Settings Settings::fromJson(const json &j) {
     s.dshShowIcon = jBool(j, "dshShowIcon", true);
     s.dshDetailOpen = jBool(j, "dshDetailOpen", false);
     s.dshInterval = jInt(j, "dshInterval", 60, 30, 300);
+
+    s.mimoEnabled = jBool(j, "mimoEnabled", false);
+    s.mimoShowIcon = jBool(j, "mimoShowIcon", true);
+    s.mimoDetailOpen = jBool(j, "mimoDetailOpen", false);
+    s.mimoInterval = jInt(j, "mimoInterval", 60, 30, 300);
 
     s.ensureAtLeastOne();
     return s;
@@ -327,11 +349,18 @@ json Settings::toJson() const {
         {"notifyCardAdded", notifyCardAdded},
         {"notifyCardTomorrow", notifyCardTomorrow},
         {"notifyCardOneHour", notifyCardOneHour},
+        {"notifyDshLowBalance", notifyDshLowBalance},
+        {"notifyDshLowThreshold", notifyDshLowThreshold},
+        {"notifyMimoLowBalance", notifyMimoLowBalance},
+        {"notifyMimoLowThreshold", notifyMimoLowThreshold},
         {"agyEnabled", agyEnabled},
         {"agyFollowApp", agyFollowApp},
         {"agyShow5h", agyShow5h},
         {"agyShow7d", agyShow7d},
         {"agyShowCredits", agyShowCredits},
+        {"agyShowStats", agyShowStats},
+        {"agyStatsMetric", agyStatsMetric},
+        {"agyDetailOpen", agyDetailOpen},
         {"agyPlanBadge", agyPlanBadge},
         {"agyPath", utf8(agyPath)},
         {"agyUseStatusLine", agyUseStatusLine},
@@ -339,13 +368,20 @@ json Settings::toJson() const {
         {"cdxEnabled", cdxEnabled},
         {"cdxFollowApp", cdxFollowApp},
         {"cdxShowResetCards", cdxShowResetCards},
+        {"cdxShowStats", cdxShowStats},
+        {"cdxStatsMetric", cdxStatsMetric},
+        {"cdxDetailOpen", cdxDetailOpen},
         {"cdxPath", utf8(cdxPath)},
         {"cdxInterval", cdxInterval},
         {"dshEnabled", dshEnabled},
         {"dshFollowHarness", dshFollowHarness},
         {"dshShowIcon", dshShowIcon},
         {"dshDetailOpen", dshDetailOpen},
-        {"dshInterval", dshInterval}
+        {"dshInterval", dshInterval},
+        {"mimoEnabled", mimoEnabled},
+        {"mimoShowIcon", mimoShowIcon},
+        {"mimoDetailOpen", mimoDetailOpen},
+        {"mimoInterval", mimoInterval}
     };
     if (cdxShow5h) j["cdxShow5h"] = *cdxShow5h;
     if (cdxShow7d) j["cdxShow7d"] = *cdxShow7d;

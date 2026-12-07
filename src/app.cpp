@@ -22,6 +22,7 @@ static const char *barKindTag(BarKind k) {
         case BarKind::Agy: return "agy";
         case BarKind::Codex: return "cdx";
         case BarKind::DeepSeek: return "dsh";
+        case BarKind::MiMo: return "mimo";
     }
     return "merged";
 }
@@ -52,7 +53,7 @@ TaskbarOverlay::TaskbarOverlay(Application *a, const MonitorInfoEx &m, BarKind k
     SetWindowPos(window, host ? HWND_TOP : HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     render();
-    SetTimer(window, 1, 50, nullptr);
+    ensureAnimTimer();
 }
 
 TaskbarOverlay::~TaskbarOverlay() {
@@ -70,7 +71,7 @@ void TaskbarOverlay::measure(bool resetPos) {
     HWND barHwnd = host ? host : taskbarWindowForMonitor(monitor.handle);
     bool hasBar = barHwnd && GetWindowRect(barHwnd, &bar);
     int availH = hasBar ? (bar.bottom - bar.top) : int(48 * monitor.dpi / 96.0);
-    layout = measureBarWidget(kind, app->settings, app->agy, app->cdx, app->dsh, monitor.dpi, availH);
+    layout = measureBarWidget(kind, app->settings, app->agy, app->cdx, app->dsh, app->mimo, monitor.dpi, availH);
 
     if (resetPos || !placed) {
         auto it = app->settings.savedPositions.find(posKey());
@@ -80,6 +81,7 @@ void TaskbarOverlay::measure(bool resetPos) {
             int offset = int(16 * monitor.dpi / 96.0);
             if (kind == BarKind::Codex) offset += int(170 * monitor.dpi / 96.0);
             else if (kind == BarKind::DeepSeek) offset += int(340 * monitor.dpi / 96.0);
+            else if (kind == BarKind::MiMo) offset += int(480 * monitor.dpi / 96.0);
             x = monitor.bounds.left + offset;
         }
     }
@@ -196,32 +198,32 @@ void TaskbarOverlay::render() {
     int w = std::max(1, layout.width), h = std::max(1, layout.height);
     if (!surface || surface->width != w || surface->height != h)
         surface = std::make_unique<Surface>(w, h);
-    paintBarWidget(*surface, kind, app->settings, app->agy, app->cdx, app->dsh,
+    paintBarWidget(*surface, kind, app->settings, app->agy, app->cdx, app->dsh, app->mimo,
                    app->anim, int64_t(GetTickCount64()), monitor.dpi, hover);
     POINT pos{visualX, y};
     if (host) ScreenToClient(host, &pos);
     surface->present(window, pos.x, pos.y, false);
 }
 
-void TaskbarOverlay::tick(int64_t nowMs) {
-    if (blocked) return;
-    POINT pt{};
-    GetCursorPos(&pt);
-    RECT r{};
-    GetWindowRect(window, &r);
-    bool inside = PtInRect(&r, pt) != FALSE;
-    if (inside != hover && !dragging) {
-        hover = inside;
-        render();
-    }
-    if (inside && !dragging && app->flyout) {
-        app->flyout->lastInsideAt = GetTickCount64();
-        if (!app->flyout->visible || app->flyout->focusedKind != kind ||
-            app->flyout->anchorMonitor.handle != monitor.handle) {
-            app->flyout->showFor(this);
+void TaskbarOverlay::ensureAnimTimer() {
+    if (!window || blocked) return;
+    if (app->anim.running(int64_t(GetTickCount64()))) {
+        if (!animTimerOn) {
+            SetTimer(window, 1, 50, nullptr);
+            animTimerOn = true;
         }
     }
-    if (app->anim.running(nowMs)) render();
+}
+
+void TaskbarOverlay::tick(int64_t nowMs) {
+    if (blocked || !app->anim.running(nowMs)) {
+        if (animTimerOn) {
+            KillTimer(window, 1);
+            animTimerOn = false;
+        }
+        return;
+    }
+    render();
 }
 
 LRESULT CALLBACK TaskbarOverlay::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -251,9 +253,32 @@ LRESULT CALLBACK TaskbarOverlay::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 POINT pt{};
                 GetCursorPos(&pt);
                 self->dragTo(pt);
+            } else if (!self->blocked) {
+                if (!self->mouseTracked) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                    if (TrackMouseEvent(&tme)) self->mouseTracked = true;
+                }
+                if (!self->hover) {
+                    self->hover = true;
+                    self->render();
+                }
+                if (self->app->flyout) {
+                    self->app->flyout->lastInsideAt = GetTickCount64();
+                    if (!self->app->flyout->visible || self->app->flyout->focusedKind != self->kind ||
+                        self->app->flyout->anchorMonitor.handle != self->monitor.handle) {
+                        self->app->flyout->showFor(self);
+                    }
+                }
             }
             return 0;
         }
+        case WM_MOUSELEAVE:
+            self->mouseTracked = false;
+            if (self->hover && !self->dragging) {
+                self->hover = false;
+                self->render();
+            }
+            return 0;
         case WM_LBUTTONUP:
             if (self->dragging) self->finishDrag(false);
             return 0;
@@ -283,7 +308,6 @@ FlyoutController::FlyoutController(Application *a) : app(a) {
     window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                              L"AIQuotaBar.Flyout", L"AI Quota Details", WS_POPUP,
                              0, 0, 1, 1, app->controller, nullptr, GetModuleHandleW(nullptr), this);
-    if (window) SetTimer(window, 1, 80, nullptr);
 }
 
 FlyoutController::~FlyoutController() {
@@ -299,22 +323,27 @@ void FlyoutController::showFor(TaskbarOverlay *ov) {
     hoverTarget = 0;
     lastInsideAt = GetTickCount64();
     visible = true;
+    SetTimer(window, 1, 80, nullptr);
     refreshLayoutAndPaint(!wasVisible);
     ShowWindow(window, SW_SHOWNOACTIVATE);
 }
 
 void FlyoutController::refreshLayoutAndPaint(bool forceBackdrop) {
     if (!window || !visible) return;
-    auto metrics = measureFlyout(focusedKind, app->settings, app->agy, app->cdx, app->dsh,
-                                 showGuardToast, anchorMonitor.dpi);
-    int w = metrics.width, h = metrics.height;
+    FlyoutViewState vs{showGuardToast, agyScroll, cdxScroll, dshScroll, mimoScroll,
+                       agySelectedDay, cdxSelectedDay, dshSelectedDay, mimoSelectedDay, hoverTarget};
     int margin = int(10 * anchorMonitor.dpi / 96.0);
+    int maxWorkH = std::max(int(260 * anchorMonitor.dpi / 96.0),
+                            int(anchorMonitor.work.bottom - anchorMonitor.work.top) - margin * 2);
+    auto metrics = measureFlyout(focusedKind, app->settings, app->agy, app->cdx, app->dsh, app->mimo,
+                                 app->agyStats, app->cdxStats, vs, anchorMonitor.dpi, maxWorkH);
+    int w = metrics.width, h = metrics.height;
     int centerX = (anchorRect.left + anchorRect.right) / 2;
     int left = std::clamp(centerX - w / 2, int(anchorMonitor.bounds.left) + margin,
                           std::max(int(anchorMonitor.bounds.left) + margin, int(anchorMonitor.bounds.right) - w - margin));
-    int top = anchorRect.top - h - int(10 * anchorMonitor.dpi / 96.0);
+    int top = anchorRect.top - h - margin;
     if (top < anchorMonitor.bounds.top + margin)
-        top = anchorRect.bottom + int(8 * anchorMonitor.dpi / 96.0);
+        top = std::max(int(anchorMonitor.bounds.top) + margin, int(anchorMonitor.work.bottom) - h - margin);
 
     bool curDark = app->settings.effectiveDark();
     if (forceBackdrop || !lastBackdropDark || *lastBackdropDark != curDark) {
@@ -330,14 +359,15 @@ void FlyoutController::refreshLayoutAndPaint(bool forceBackdrop) {
 
     if (!surface || surface->width != w || surface->height != h)
         surface = std::make_unique<Surface>(w, h);
-    paintFlyout(*surface, backdrop, focusedKind, app->settings, app->agy, app->cdx, app->dsh,
-                showGuardToast, dshScroll, hoverTarget, anchorMonitor.dpi, hits);
+    paintFlyout(*surface, backdrop, focusedKind, app->settings, app->agy, app->cdx, app->dsh, app->mimo,
+                app->agyStats, app->cdxStats, vs, anchorMonitor.dpi, hits);
     InvalidateRect(window, nullptr, FALSE);
     UpdateWindow(window);
 }
 
 void FlyoutController::hide() {
     if (!window || !visible) return;
+    KillTimer(window, 1);
     visible = false;
     showGuardToast = false;
     hoverTarget = 0;
@@ -376,9 +406,25 @@ void FlyoutController::handleHover(POINT pt) {
     if (PtInRect(&hits.chipAgy, pt)) next = 1;
     else if (PtInRect(&hits.chipCdx, pt)) next = 2;
     else if (PtInRect(&hits.chipDsh, pt)) next = 3;
+    else if (PtInRect(&hits.chipMimo, pt)) next = 7;
     else if (PtInRect(&hits.mergeSplitBtn, pt)) next = 4;
     else if (PtInRect(&hits.dshDetailBtn, pt)) next = 5;
+    else if (PtInRect(&hits.mimoDetailBtn, pt)) next = 8;
     else if (PtInRect(&hits.refreshBtn, pt)) next = 6;
+    else if (PtInRect(&hits.agyDetailBtn, pt)) next = 30;
+    else if (PtInRect(&hits.agyMetricTokBtn, pt)) next = 31;
+    else if (PtInRect(&hits.agyMetricPctBtn, pt)) next = 32;
+    else if (PtInRect(&hits.cdxDetailBtn, pt)) next = 50;
+    else if (PtInRect(&hits.cdxMetricTokBtn, pt)) next = 51;
+    else if (PtInRect(&hits.cdxMetricPctBtn, pt)) next = 52;
+    else {
+        for (int i = 0; i < 7; ++i) {
+            if (PtInRect(&hits.agyBars[size_t(i)], pt)) { next = 40 + i; break; }
+            if (PtInRect(&hits.cdxBars[size_t(i)], pt)) { next = 60 + i; break; }
+            if (PtInRect(&hits.dshBars[size_t(i)], pt)) { next = 10 + i; break; }
+            if (PtInRect(&hits.mimoBars[size_t(i)], pt)) { next = 20 + i; break; }
+        }
+    }
     if (next != hoverTarget) {
         hoverTarget = next;
         refreshLayoutAndPaint();
@@ -417,13 +463,105 @@ void FlyoutController::handleClick(POINT pt) {
         app->toggleBarFromFlyout(BarKind::DeepSeek);
         return;
     }
+    if (PtInRect(&hits.chipMimo, pt)) {
+        if (!app->settings.canToggleOff(BarKind::MiMo)) {
+            showGuardToast = true;
+            guardToastUntil = GetTickCount64() + 2600;
+            refreshLayoutAndPaint();
+            return;
+        }
+        app->toggleBarFromFlyout(BarKind::MiMo);
+        return;
+    }
     if (PtInRect(&hits.mergeSplitBtn, pt)) {
         if (app->settings.enabledCount() >= 2) app->toggleMergeFromFlyout();
+        return;
+    }
+    if (PtInRect(&hits.agyDetailBtn, pt)) {
+        app->toggleAgyDetailFromFlyout();
+        return;
+    }
+    if (PtInRect(&hits.agyMetricTokBtn, pt)) {
+        app->setAgyStatsMetricFromFlyout("tokens");
+        return;
+    }
+    if (PtInRect(&hits.agyMetricPctBtn, pt)) {
+        app->setAgyStatsMetricFromFlyout("pct");
+        return;
+    }
+    if (PtInRect(&hits.cdxDetailBtn, pt)) {
+        app->toggleCdxDetailFromFlyout();
+        return;
+    }
+    if (PtInRect(&hits.cdxMetricTokBtn, pt)) {
+        app->setCdxStatsMetricFromFlyout("tokens");
+        return;
+    }
+    if (PtInRect(&hits.cdxMetricPctBtn, pt)) {
+        app->setCdxStatsMetricFromFlyout("pct");
         return;
     }
     if (PtInRect(&hits.dshDetailBtn, pt)) {
         app->toggleDshDetailFromFlyout();
         return;
+    }
+    if (PtInRect(&hits.mimoDetailBtn, pt)) {
+        app->toggleMiMoDetailFromFlyout();
+        return;
+    }
+    for (int i = 0; i < 7; ++i) {
+        if (PtInRect(&hits.agyBars[size_t(i)], pt)) {
+            agySelectedDay = (agySelectedDay == i) ? -1 : i;
+            agyScroll = 0;
+            if (agySelectedDay >= 0) {
+                if (focusedKind == BarKind::Merged) app->collapseOtherFlyoutDetails(BarKind::Agy);
+                if (!app->settings.agyDetailOpen) {
+                    app->settings.agyDetailOpen = true;
+                    app->settings.save();
+                }
+            }
+            refreshLayoutAndPaint();
+            return;
+        }
+        if (PtInRect(&hits.cdxBars[size_t(i)], pt)) {
+            cdxSelectedDay = (cdxSelectedDay == i) ? -1 : i;
+            cdxScroll = 0;
+            if (cdxSelectedDay >= 0) {
+                if (focusedKind == BarKind::Merged) app->collapseOtherFlyoutDetails(BarKind::Codex);
+                if (!app->settings.cdxDetailOpen) {
+                    app->settings.cdxDetailOpen = true;
+                    app->settings.save();
+                }
+            }
+            refreshLayoutAndPaint();
+            return;
+        }
+        if (PtInRect(&hits.dshBars[size_t(i)], pt)) {
+            dshSelectedDay = (dshSelectedDay == i) ? -1 : i;
+            dshScroll = 0;
+            if (dshSelectedDay >= 0) {
+                if (focusedKind == BarKind::Merged) app->collapseOtherFlyoutDetails(BarKind::DeepSeek);
+                if (!app->settings.dshDetailOpen) {
+                    app->settings.dshDetailOpen = true;
+                    app->settings.save();
+                }
+            }
+            refreshLayoutAndPaint();
+            return;
+        }
+        if (PtInRect(&hits.mimoBars[size_t(i)], pt)) {
+            mimoSelectedDay = (mimoSelectedDay == i) ? -1 : i;
+            mimoScroll = 0;
+            if (mimoSelectedDay >= 0) {
+                if (focusedKind == BarKind::Merged) app->collapseOtherFlyoutDetails(BarKind::MiMo);
+                if (!app->settings.mimoDetailOpen) {
+                    app->settings.mimoDetailOpen = true;
+                    app->settings.save();
+                }
+            }
+            refreshLayoutAndPaint();
+            return;
+        }
     }
     if (PtInRect(&hits.refreshBtn, pt)) {
         app->refreshAll(true);
@@ -431,11 +569,41 @@ void FlyoutController::handleClick(POINT pt) {
     }
 }
 
-void FlyoutController::handleWheel(int delta, POINT /*pt*/) {
-    if (hits.dshMaxScroll <= 0) return;
+void FlyoutController::handleWheel(int delta, POINT pt) {
     int step = int(28 * anchorMonitor.dpi / 96.0);
-    dshScroll = std::clamp(dshScroll + (delta < 0 ? step : -step), 0, hits.dshMaxScroll);
-    refreshLayoutAndPaint();
+    if (hits.agyMaxScroll > 0 && PtInRect(&hits.agyScrollArea, pt)) {
+        agyScroll = std::clamp(agyScroll + (delta < 0 ? step : -step), 0, hits.agyMaxScroll);
+        refreshLayoutAndPaint();
+        return;
+    }
+    if (hits.cdxMaxScroll > 0 && PtInRect(&hits.cdxScrollArea, pt)) {
+        cdxScroll = std::clamp(cdxScroll + (delta < 0 ? step : -step), 0, hits.cdxMaxScroll);
+        refreshLayoutAndPaint();
+        return;
+    }
+    if (hits.mimoMaxScroll > 0 && PtInRect(&hits.mimoScrollArea, pt)) {
+        mimoScroll = std::clamp(mimoScroll + (delta < 0 ? step : -step), 0, hits.mimoMaxScroll);
+        refreshLayoutAndPaint();
+        return;
+    }
+    if (hits.dshMaxScroll > 0 && PtInRect(&hits.dshScrollArea, pt)) {
+        dshScroll = std::clamp(dshScroll + (delta < 0 ? step : -step), 0, hits.dshMaxScroll);
+        refreshLayoutAndPaint();
+        return;
+    }
+    if (hits.dshMaxScroll > 0) {
+        dshScroll = std::clamp(dshScroll + (delta < 0 ? step : -step), 0, hits.dshMaxScroll);
+        refreshLayoutAndPaint();
+    } else if (hits.mimoMaxScroll > 0) {
+        mimoScroll = std::clamp(mimoScroll + (delta < 0 ? step : -step), 0, hits.mimoMaxScroll);
+        refreshLayoutAndPaint();
+    } else if (hits.agyMaxScroll > 0) {
+        agyScroll = std::clamp(agyScroll + (delta < 0 ? step : -step), 0, hits.agyMaxScroll);
+        refreshLayoutAndPaint();
+    } else if (hits.cdxMaxScroll > 0) {
+        cdxScroll = std::clamp(cdxScroll + (delta < 0 ? step : -step), 0, hits.cdxMaxScroll);
+        refreshLayoutAndPaint();
+    }
 }
 
 LRESULT CALLBACK FlyoutController::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -496,6 +664,7 @@ Application::Application(bool mock) : mockMode(mock) {
     registerAppUserModelId();
     settings = Settings::load();
     history.load();
+    usageTracker.load();
 
     regWndClass(L"AIQuotaBar.Controller", controllerProc);
     controller = CreateWindowExW(0, L"AIQuotaBar.Controller", AppName, 0, 0, 0, 0, 0,
@@ -507,6 +676,8 @@ Application::Application(bool mock) : mockMode(mock) {
         int64_t now = utcNow();
         agy = makeMockAgyState(now);
         cdx = makeMockCodexState(now);
+        agyStats = LocalUsageTracker::makeMockAgyStats(now);
+        cdxStats = LocalUsageTracker::makeMockCodexStats(now);
         dsh.day = beijingDay(now);
         dsh.balances = {{"CNY", int64_t(13.66 * MoneyScale)}};
         dsh.costs = {{"CNY", int64_t(0.35 * MoneyScale)}};
@@ -518,7 +689,12 @@ Application::Application(bool mock) : mockMode(mock) {
         dsh.balanceAt = dsh.costAt = dsh.tokensAt = now;
         dsh.balanceError.clear(); dsh.costError.clear();
         dsh.available = true;
+        mimo = makeMockMiMoState(now);
         history.seedMock(now);
+    } else {
+        int64_t now = utcNow();
+        if (settings.agyEnabled && settings.agyShowStats) agyStats = usageTracker.scanAgy(now);
+        if (settings.cdxEnabled && settings.cdxShowStats) cdxStats = usageTracker.scanCodex(now);
     }
 }
 
@@ -527,6 +703,10 @@ Application::~Application() {
 }
 
 void Application::start() {
+    if (!mockMode) {
+        // Ensure antigravity-cli/settings.json matches current statusLine preference and cleans any legacy .cmd hook
+        configureAgyStatusLineHook(settings.agyUseStatusLine);
+    }
     addTrayIcon();
     rebuildOverlays();
     SetTimer(controller, 10, 800, nullptr); // taskbar & fullscreen & tray retry monitor
@@ -535,18 +715,27 @@ void Application::start() {
         agyThread = std::thread(&Application::runAgyWorker, this);
         cdxThread = std::thread(&Application::runCodexWorker, this);
         dshThread = std::thread(&Application::runDeepSeekWorker, this);
+        mimoThread = std::thread(&Application::runMiMoWorker, this);
     }
     uiaThread = std::thread(&Application::runUiaWorker, this);
 }
 
 void Application::stop() {
     if (stopping.exchange(true)) return;
+    stats30Stop = true;
     cv.notify_all();
+    if (stats30Thread.joinable()) stats30Thread.join();
+    if (localStatsThread.joinable()) localStatsThread.join();
     if (agyThread.joinable()) agyThread.join();
     if (cdxThread.joinable()) cdxThread.join();
     if (dshThread.joinable()) dshThread.join();
+    if (mimoThread.joinable()) mimoThread.join();
     if (uiaThread.joinable()) uiaThread.join();
     history.save(true);
+    {
+        std::lock_guard<std::mutex> lk(usageTracker.mu);
+        usageTracker.save();
+    }
     settingsWin.reset();
     flyout.reset();
     overlays.clear();
@@ -564,19 +753,21 @@ void Application::rebuildOverlays() {
     bool agyVis = settings.agyEnabled && (!settings.agyFollowApp || agyProcessRunning());
     bool cdxVis = settings.cdxEnabled && (!settings.cdxFollowApp || codexProcessRunning());
     bool dshVis = settings.dshEnabled && (!settings.dshFollowHarness || harnessProcessRunning());
-    int visCount = int(agyVis) + int(cdxVis) + int(dshVis);
+    bool mimoVis = settings.mimoEnabled;
+    int visCount = int(agyVis) + int(cdxVis) + int(dshVis) + int(mimoVis);
     if (visCount == 0) return;
 
     auto mons = selectedMonitors(settings);
     for (auto &m : mons) {
         if (settings.merged || visCount == 1) {
             BarKind k = settings.merged ? BarKind::Merged
-                                        : (agyVis ? BarKind::Agy : (cdxVis ? BarKind::Codex : BarKind::DeepSeek));
+                                        : (agyVis ? BarKind::Agy : (cdxVis ? BarKind::Codex : (dshVis ? BarKind::DeepSeek : BarKind::MiMo)));
             overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, k));
         } else {
             if (agyVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::Agy));
             if (cdxVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::Codex));
             if (dshVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::DeepSeek));
+            if (mimoVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::MiMo));
         }
     }
     layoutOverlays(nullptr, false);
@@ -697,6 +888,7 @@ void Application::refreshAll(bool immediate) {
             agyRefreshReq = true;
             cdxRefreshReq = true;
             dshRefreshReq = true;
+            mimoRefreshReq = true;
         }
     }
     cv.notify_all();
@@ -705,13 +897,22 @@ void Application::refreshAll(bool immediate) {
 void Application::applySettings(const Settings &next, bool saveDisk) {
     Settings cleaned = next;
     cleaned.ensureAtLeastOne();
+    bool turnOnAgyStats = cleaned.agyShowStats && (!settings.agyShowStats || agyStats.scannedAt == 0);
+    bool turnOnCdxStats = cleaned.cdxShowStats && (!settings.cdxShowStats || cdxStats.scannedAt == 0);
     {
         std::lock_guard<std::mutex> lk(mu);
         settings = cleaned;
         ++generation;
-        agyRefreshReq = cdxRefreshReq = dshRefreshReq = true;
+        agyRefreshReq = cdxRefreshReq = dshRefreshReq = mimoRefreshReq = true;
     }
     if (saveDisk) settings.save();
+    if (!settings.agyShowStats && flyout) flyout->agySelectedDay = -1;
+    if (!settings.cdxShowStats && flyout) flyout->cdxSelectedDay = -1;
+    if (!mockMode && (turnOnAgyStats || turnOnCdxStats)) {
+        refreshLocalStatsAsync(turnOnAgyStats, turnOnCdxStats);
+    }
+    fireToasts(notifier.observeDeepSeek(dsh, settings));
+    fireToasts(notifier.observeMiMo(mimo, settings));
     cv.notify_all();
     rebuildOverlays();
     if (flyout && flyout->visible) flyout->refreshLayoutAndPaint();
@@ -723,6 +924,7 @@ void Application::toggleBarFromFlyout(BarKind kind) {
     if (kind == BarKind::Agy) next.agyEnabled = !next.agyEnabled;
     else if (kind == BarKind::Codex) next.cdxEnabled = !next.cdxEnabled;
     else if (kind == BarKind::DeepSeek) next.dshEnabled = !next.dshEnabled;
+    else if (kind == BarKind::MiMo) next.mimoEnabled = !next.mimoEnabled;
     next.ensureAtLeastOne();
     applySettings(next, true);
     if (!overlays.empty() && flyout) flyout->showFor(overlays.front().get());
@@ -736,11 +938,159 @@ void Application::toggleMergeFromFlyout() {
     if (!overlays.empty() && flyout) flyout->showFor(overlays.front().get());
 }
 
+void Application::collapseOtherFlyoutDetails(BarKind keep) {
+    if (keep != BarKind::Agy) {
+        settings.agyDetailOpen = false;
+        if (flyout) { flyout->agySelectedDay = -1; flyout->agyScroll = 0; }
+    }
+    if (keep != BarKind::Codex) {
+        settings.cdxDetailOpen = false;
+        if (flyout) { flyout->cdxSelectedDay = -1; flyout->cdxScroll = 0; }
+    }
+    if (keep != BarKind::DeepSeek) {
+        settings.dshDetailOpen = false;
+        if (flyout) { flyout->dshSelectedDay = -1; flyout->dshScroll = 0; }
+    }
+    if (keep != BarKind::MiMo) {
+        settings.mimoDetailOpen = false;
+        if (flyout) { flyout->mimoSelectedDay = -1; flyout->mimoScroll = 0; }
+    }
+}
+
+void Application::toggleAgyDetailFromFlyout() {
+    bool opening = !settings.agyDetailOpen;
+    if (opening && flyout && flyout->focusedKind == BarKind::Merged) collapseOtherFlyoutDetails(BarKind::Agy);
+    settings.agyDetailOpen = opening;
+    settings.save();
+    if (flyout && flyout->visible) {
+        flyout->agyScroll = 0;
+        if (!settings.agyDetailOpen) flyout->agySelectedDay = -1;
+        flyout->refreshLayoutAndPaint();
+    }
+}
+
+void Application::toggleCdxDetailFromFlyout() {
+    bool opening = !settings.cdxDetailOpen;
+    if (opening && flyout && flyout->focusedKind == BarKind::Merged) collapseOtherFlyoutDetails(BarKind::Codex);
+    settings.cdxDetailOpen = opening;
+    settings.save();
+    if (flyout && flyout->visible) {
+        flyout->cdxScroll = 0;
+        if (!settings.cdxDetailOpen) flyout->cdxSelectedDay = -1;
+        flyout->refreshLayoutAndPaint();
+    }
+}
+
+void Application::setAgyStatsMetricFromFlyout(const std::string &metric) {
+    std::string next = (metric == "pct") ? "pct" : "tokens";
+    if (settings.agyStatsMetric == next) return;
+    settings.agyStatsMetric = next;
+    settings.save();
+    if (flyout && flyout->visible) {
+        flyout->agyScroll = 0;
+        flyout->refreshLayoutAndPaint();
+    }
+    if (settingsWin) {
+        settingsWin->draft.agyStatsMetric = next;
+        settingsWin->refreshLiveViews();
+    }
+}
+
+void Application::setCdxStatsMetricFromFlyout(const std::string &metric) {
+    std::string next = (metric == "pct") ? "pct" : "tokens";
+    if (settings.cdxStatsMetric == next) return;
+    settings.cdxStatsMetric = next;
+    settings.save();
+    if (flyout && flyout->visible) {
+        flyout->cdxScroll = 0;
+        flyout->refreshLayoutAndPaint();
+    }
+    if (settingsWin) {
+        settingsWin->draft.cdxStatsMetric = next;
+        settingsWin->refreshLiveViews();
+    }
+}
+
+struct LocalStatsUpdateMsg {
+    std::optional<LocalPlatformStats> agy;
+    std::optional<LocalPlatformStats> cdx;
+};
+
+void Application::refreshLocalStatsAsync(bool wantAgy, bool wantCdx) {
+    if (mockMode || (!wantAgy && !wantCdx)) return;
+    if (localStatsBusy.exchange(true)) return;
+    if (localStatsThread.joinable()) localStatsThread.join();
+    localStatsThread = std::thread([this, wantAgy, wantCdx]() {
+        auto *msg = new LocalStatsUpdateMsg();
+        int64_t now = utcNow();
+        if (wantAgy && !stopping) msg->agy = usageTracker.scanAgy(now);
+        if (wantCdx && !stopping) msg->cdx = usageTracker.scanCodex(now);
+        localStatsBusy = false;
+        if (stopping || !PostMessageW(controller, MsgLocalStatsUpdate, 0, reinterpret_cast<LPARAM>(msg))) {
+            delete msg;
+        }
+    });
+}
+
+struct Stats30UpdateMsg {
+    bool hasDsh = false;
+    DeepSeek30Data dsh;
+    bool hasMimo = false;
+    MiMo30Data mimo;
+};
+
+void Application::requestRemote30Days(bool wantDsh, bool wantMimo, bool force) {
+    if (mockMode) return;
+    int64_t now = utcNow();
+    bool dshStaleDay = (dsh30.fetchedAt > 0 && beijingDay(now) != beijingDay(dsh30.fetchedAt));
+    bool mimoStaleDay = (mimo30.fetchedAt > 0 && utcDateString(now) != utcDateString(mimo30.fetchedAt));
+    bool needDsh = wantDsh && !dsh30Busy && (force || dsh30.fetchedAt == 0 || dshStaleDay || (now - dsh30.fetchedAt) >= 300);
+    bool needMimo = wantMimo && !mimo30Busy && (force || mimo30.fetchedAt == 0 || mimoStaleDay || (now - mimo30.fetchedAt) >= 300);
+    if (!needDsh && !needMimo) return;
+
+    stats30Stop = true;
+    if (stats30Thread.joinable()) stats30Thread.join();
+    stats30Stop = false;
+    if (needDsh) dsh30Busy = true;
+    if (needMimo) mimo30Busy = true;
+    if (settingsWin) settingsWin->refreshLiveViews();
+
+    stats30Thread = std::thread([this, needDsh, needMimo]() {
+        auto *msg = new Stats30UpdateMsg();
+        if (needDsh && !stats30Stop) {
+            msg->hasDsh = true;
+            msg->dsh = readDeepSeek30Days(deepSeekCredential(), stats30Stop);
+        }
+        if (needMimo && !stats30Stop) {
+            msg->hasMimo = true;
+            msg->mimo = readMiMo30Days(mimoCredential(), stats30Stop);
+        }
+        if (stopping || stats30Stop || !PostMessageW(controller, MsgStats30Update, 0, reinterpret_cast<LPARAM>(msg))) {
+            delete msg;
+        }
+    });
+}
+
 void Application::toggleDshDetailFromFlyout() {
-    settings.dshDetailOpen = !settings.dshDetailOpen;
+    bool opening = !settings.dshDetailOpen;
+    if (opening && flyout && flyout->focusedKind == BarKind::Merged) collapseOtherFlyoutDetails(BarKind::DeepSeek);
+    settings.dshDetailOpen = opening;
     settings.save();
     if (flyout && flyout->visible) {
         flyout->dshScroll = 0;
+        if (!settings.dshDetailOpen) flyout->dshSelectedDay = -1;
+        flyout->refreshLayoutAndPaint();
+    }
+}
+
+void Application::toggleMiMoDetailFromFlyout() {
+    bool opening = !settings.mimoDetailOpen;
+    if (opening && flyout && flyout->focusedKind == BarKind::Merged) collapseOtherFlyoutDetails(BarKind::MiMo);
+    settings.mimoDetailOpen = opening;
+    settings.save();
+    if (flyout && flyout->visible) {
+        flyout->mimoScroll = 0;
+        if (!settings.mimoDetailOpen) flyout->mimoSelectedDay = -1;
         flyout->refreshLayoutAndPaint();
     }
 }
@@ -793,6 +1143,7 @@ void Application::portableUninstall() {
         return;
     setStartup(false);
     saveDeepSeekCredential("");
+    saveMiMoCredential("");
     configureAgyStatusLineHook(false);
     auto exe = executablePath().wstring();
     auto dataDir = dataDirectory().wstring();
@@ -810,7 +1161,7 @@ void Application::addTrayIcon() {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = MsgTray;
     nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-    wcsncpy_s(nid.szTip, L"AI Quota Bar (AGY · Codex · DeepSeek)", _TRUNCATE);
+    wcsncpy_s(nid.szTip, L"AI Quota Bar (AGY · Codex · DeepSeek · MiMo)", _TRUNCATE);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         nid.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
@@ -855,24 +1206,42 @@ void Application::showTrayMenu() {
 // Background Workers (AGY, Codex with auth.json mtime hot-switch, DeepSeek, UIA)
 // ============================================================================
 
+struct AgyUpdatePayload {
+    AgyState state;
+    std::optional<LocalPlatformStats> stats;
+};
+
+struct CodexUpdatePayload {
+    CodexState state;
+    std::optional<LocalPlatformStats> stats;
+};
+
 void Application::runAgyWorker() {
     int64_t lastCreditsAt = 0;
     int backoff = 0;
     while (!stopping) {
         Settings cfg;
         int gen = 0;
+        bool forced = false;
         {
             std::lock_guard<std::mutex> lk(mu);
-            cfg = settings; gen = generation; agyRefreshReq = false;
+            cfg = settings; gen = generation;
+            forced = agyRefreshReq; agyRefreshReq = false;
         }
-        bool shouldRun = cfg.agyEnabled && (!cfg.agyFollowApp || agyProcessRunning());
+        if (!cfg.agyEnabled) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || agyRefreshReq || gen != generation; });
+            continue;
+        }
+        bool shouldRun = !cfg.agyFollowApp || agyProcessRunning();
         if (shouldRun) {
             int64_t now = utcNow();
-            bool wantCredits = (now - lastCreditsAt >= 300);
+            bool wantCredits = (lastCreditsAt == 0 || forced);
             auto st = readAntigravityQuota(cfg, stopping, wantCredits);
             if (wantCredits && st.error.empty()) lastCreditsAt = now;
             backoff = st.error.empty() ? 0 : std::min(backoff + 1, 4);
-            auto *heap = new AgyState(std::move(st));
+            auto *heap = new AgyUpdatePayload{std::move(st), std::nullopt};
+            if (cfg.agyShowStats) heap->stats = usageTracker.scanAgy(now);
             if (!PostMessageW(controller, MsgAgyUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
         }
         int waitSec = shouldRun ? (backoff > 0 ? std::min(300, cfg.agyInterval * (1 << backoff)) : cfg.agyInterval) : 5;
@@ -899,7 +1268,13 @@ void Application::runCodexWorker() {
             cfg = settings; gen = generation;
             forced = cdxRefreshReq; cdxRefreshReq = false;
         }
-        bool shouldRun = cfg.cdxEnabled && (!cfg.cdxFollowApp || codexProcessRunning());
+        if (!cfg.cdxEnabled) {
+            client.reset();
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || cdxRefreshReq || gen != generation; });
+            continue;
+        }
+        bool shouldRun = !cfg.cdxFollowApp || codexProcessRunning();
         if (!shouldRun) {
             client.reset();
             std::unique_lock<std::mutex> lk(mu);
@@ -922,9 +1297,10 @@ void Application::runCodexWorker() {
             auto exe = findCodexBinary(cfg.cdxPath);
             if (exe.empty()) {
                 client.reset();
-                auto *st = new CodexState();
-                st->error = L"未找到 codex.exe（支持自动扫描 Codex 桌面端或手动指定路径）";
-                if (!PostMessageW(controller, MsgCodexUpdate, 0, reinterpret_cast<LPARAM>(st))) delete st;
+                auto *heap = new CodexUpdatePayload();
+                heap->state.error = L"未找到 codex.exe（支持自动扫描 Codex 桌面端或手动指定路径）";
+                if (cfg.cdxShowStats) heap->stats = usageTracker.scanCodex(now);
+                if (!PostMessageW(controller, MsgCodexUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
                 nextPoll = now + 30;
             } else {
                 try {
@@ -932,21 +1308,22 @@ void Application::runCodexWorker() {
                         client.reset();
                         activeExe = exe;
                         client = std::make_unique<CodexRpcClient>(exe, &stopping, [this](CodexState pushed) {
-                            auto *heap = new CodexState(std::move(pushed));
+                            auto *heap = new CodexUpdatePayload{std::move(pushed), std::nullopt};
                             if (!PostMessageW(controller, MsgCodexUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
                         });
                     }
                     auto st = client->readAll();
                     backoff = st.error.empty() ? 0 : std::min(backoff + 1, 4);
-                    auto *heap = new CodexState(std::move(st));
+                    auto *heap = new CodexUpdatePayload{std::move(st), std::nullopt};
+                    if (cfg.cdxShowStats) heap->stats = usageTracker.scanCodex(utcNow());
                     if (!PostMessageW(controller, MsgCodexUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
                     nextPoll = utcNow() + (backoff > 0 ? std::min(300, cfg.cdxInterval * (1 << backoff)) : cfg.cdxInterval);
                 } catch (...) {
                     client.reset();
                     backoff = std::min(backoff + 1, 4);
-                    auto *st = new CodexState();
-                    st->error = L"读取 Codex 额度失败，正在重试...";
-                    if (!PostMessageW(controller, MsgCodexUpdate, 0, reinterpret_cast<LPARAM>(st))) delete st;
+                    auto *heap = new CodexUpdatePayload();
+                    heap->state.error = L"读取 Codex 额度失败，正在重试...";
+                    if (!PostMessageW(controller, MsgCodexUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
                     nextPoll = utcNow() + std::min(120, 15 * (1 << backoff));
                 }
             }
@@ -969,7 +1346,12 @@ void Application::runDeepSeekWorker() {
             std::lock_guard<std::mutex> lk(mu);
             cfg = settings; gen = generation; dshRefreshReq = false;
         }
-        bool shouldRun = cfg.dshEnabled && (!cfg.dshFollowHarness || harnessProcessRunning());
+        if (!cfg.dshEnabled) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || dshRefreshReq || gen != generation; });
+            continue;
+        }
+        bool shouldRun = !cfg.dshFollowHarness || harnessProcessRunning();
         if (shouldRun) {
             auto st = readDeepSeek(deepSeekCredential(), stopping);
             auto *heap = new DeepSeekState(std::move(st));
@@ -979,6 +1361,39 @@ void Application::runDeepSeekWorker() {
         std::unique_lock<std::mutex> lk(mu);
         cv.wait_for(lk, std::chrono::seconds(waitSec), [&] {
             return stopping.load() || dshRefreshReq || gen != generation;
+        });
+    }
+}
+
+void Application::runMiMoWorker() {
+    while (!stopping) {
+        Settings cfg;
+        int gen = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            cfg = settings; gen = generation; mimoRefreshReq = false;
+        }
+        if (!cfg.mimoEnabled) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || mimoRefreshReq || gen != generation; });
+            continue;
+        }
+        std::string key = mimoCredential();
+        if (key.empty()) {
+            auto *heap = new MiMoState();
+            heap->balanceError = L"请在「MiMo」设置页填入 sk-... API Key";
+            if (!PostMessageW(controller, MsgMiMoUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || mimoRefreshReq || gen != generation; });
+            continue;
+        }
+        auto st = readMiMo(key, stopping);
+        auto *heap = new MiMoState(std::move(st));
+        if (!PostMessageW(controller, MsgMiMoUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
+
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait_for(lk, std::chrono::seconds(cfg.mimoInterval), [&] {
+            return stopping.load() || mimoRefreshReq || gen != generation;
         });
     }
 }
@@ -1028,41 +1443,119 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
     }
     switch (msg) {
         case MsgAgyUpdate: {
-            std::unique_ptr<AgyState> st(reinterpret_cast<AgyState *>(lp));
-            if (st) {
-                bool valid = st->error.empty() && (st->gemini5h || st->gemini7d || st->claude5h || st->claude7d);
+            std::unique_ptr<AgyUpdatePayload> msgObj(reinterpret_cast<AgyUpdatePayload *>(lp));
+            if (msgObj) {
+                auto &st = msgObj->state;
+                bool valid = st.error.empty() && (st.gemini5h || st.gemini7d || st.claude5h || st.claude7d);
                 if (valid) {
-                    bool sameAcc = self->agy.accountKey.empty() || st->accountKey == self->agy.accountKey;
-                    if (!st->aiCredits && sameAcc && self->agy.aiCredits)
-                        st->aiCredits = self->agy.aiCredits;
-                    self->agy = *st;
+                    bool sameAcc = self->agy.accountKey.empty() || st.accountKey == self->agy.accountKey;
+                    if (!st.aiCredits && sameAcc && self->agy.aiCredits)
+                        st.aiCredits = self->agy.aiCredits;
+                    self->agy = st;
                 } else if (self->agy.updatedAt > 0) {
-                    self->agy.error = st->error;
+                    self->agy.error = st.error;
                 } else {
-                    self->agy = *st;
+                    self->agy = st;
                 }
                 self->history.observeAgy(self->agy);
+                self->usageTracker.observeAgy(self->agy);
+                if (msgObj->stats) {
+                    self->agyStats = std::move(*msgObj->stats);
+                }
+                // Sync today's live quota delta into cached agyStats immediately (matched by date, using max)
+                {
+                    std::lock_guard<std::mutex> lk(self->usageTracker.mu);
+                    auto todayKey = localDateKey(utcNow());
+                    if (auto it = self->usageTracker.dailyQuota.find(todayKey); it != self->usageTracker.dailyQuota.end()) {
+                        for (auto &b : self->agyStats.days30) {
+                            if (b.date == todayKey) {
+                                b.quota7dA = std::max(b.quota7dA, it->second.agyGem7d);
+                                b.quota7dB = std::max(b.quota7dB, it->second.agyCla7d);
+                                b.quota5hA = std::max(b.quota5hA, it->second.agyGem5h);
+                                b.quota5hB = std::max(b.quota5hB, it->second.agyCla5h);
+                                break;
+                            }
+                        }
+                    }
+                }
                 self->anim.observe(self->agy, self->cdx, self->settings.pref().animate, int64_t(GetTickCount64()));
                 self->fireToasts(self->notifier.observeAgy(self->agy, self->settings));
-                for (auto &o : self->overlays) o->render();
+                bool widthChanged = false;
+                for (auto &o : self->overlays) {
+                    int prevW = o->layout.width;
+                    o->measure();
+                    if (o->layout.width != prevW) widthChanged = true;
+                }
+                if (widthChanged) self->layoutOverlays();
+                for (auto &o : self->overlays) { o->render(); o->ensureAnimTimer(); }
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();
             }
             return 0;
         }
         case MsgCodexUpdate: {
-            std::unique_ptr<CodexState> st(reinterpret_cast<CodexState *>(lp));
-            if (st) {
-                bool valid = st->error.empty() && (st->hour || st->week);
+            std::unique_ptr<CodexUpdatePayload> msgObj(reinterpret_cast<CodexUpdatePayload *>(lp));
+            if (msgObj) {
+                auto &st = msgObj->state;
+                bool valid = st.error.empty() && (st.hour || st.week);
                 if (valid || self->cdx.updatedAt == 0) {
-                    self->cdx = *st;
+                    self->cdx = st;
                 } else {
-                    self->cdx.error = st->error;
+                    self->cdx.error = st.error;
                 }
                 self->history.observeCodex(self->cdx);
+                self->usageTracker.observeCodex(self->cdx);
+                if (msgObj->stats) {
+                    self->cdxStats = std::move(*msgObj->stats);
+                }
+                {
+                    std::lock_guard<std::mutex> lk(self->usageTracker.mu);
+                    auto todayKey = localDateKey(utcNow());
+                    if (auto it = self->usageTracker.dailyQuota.find(todayKey); it != self->usageTracker.dailyQuota.end()) {
+                        for (auto &b : self->cdxStats.days30) {
+                            if (b.date == todayKey) {
+                                b.quota7dA = std::max(b.quota7dA, it->second.cdx7d);
+                                b.quota5hA = std::max(b.quota5hA, it->second.cdx5h);
+                                break;
+                            }
+                        }
+                    }
+                }
                 self->anim.observe(self->agy, self->cdx, self->settings.pref().animate, int64_t(GetTickCount64()));
                 self->fireToasts(self->notifier.observeCodex(self->cdx, self->settings));
-                for (auto &o : self->overlays) o->render();
+                bool widthChanged = false;
+                for (auto &o : self->overlays) {
+                    int prevW = o->layout.width;
+                    o->measure();
+                    if (o->layout.width != prevW) widthChanged = true;
+                }
+                if (widthChanged) self->layoutOverlays();
+                for (auto &o : self->overlays) { o->render(); o->ensureAnimTimer(); }
+                if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
+                if (self->settingsWin) self->settingsWin->refreshLiveViews();
+            }
+            return 0;
+        }
+        case MsgStats30Update: {
+            std::unique_ptr<Stats30UpdateMsg> msgObj(reinterpret_cast<Stats30UpdateMsg *>(lp));
+            if (msgObj) {
+                if (msgObj->hasDsh) {
+                    self->dsh30Busy = false;
+                    self->dsh30 = std::move(msgObj->dsh);
+                }
+                if (msgObj->hasMimo) {
+                    self->mimo30Busy = false;
+                    self->mimo30 = std::move(msgObj->mimo);
+                }
+                if (self->settingsWin) self->settingsWin->refreshLiveViews();
+            }
+            return 0;
+        }
+        case MsgLocalStatsUpdate: {
+            std::unique_ptr<LocalStatsUpdateMsg> msgObj(reinterpret_cast<LocalStatsUpdateMsg *>(lp));
+            if (msgObj) {
+                if (msgObj->agy) self->agyStats = std::move(*msgObj->agy);
+                if (msgObj->cdx) self->cdxStats = std::move(*msgObj->cdx);
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();
             }
@@ -1077,6 +1570,24 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
                 } else {
                     self->dsh.balanceError = st->balanceError;
                 }
+                self->fireToasts(self->notifier.observeDeepSeek(self->dsh, self->settings));
+                self->layoutOverlays();
+                for (auto &o : self->overlays) o->render();
+                if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
+                if (self->settingsWin) self->settingsWin->refreshLiveViews();
+            }
+            return 0;
+        }
+        case MsgMiMoUpdate: {
+            std::unique_ptr<MiMoState> st(reinterpret_cast<MiMoState *>(lp));
+            if (st) {
+                bool valid = st->balanceError.empty() && (st->totalAvailable.has_value() || st->balanceAt > 0);
+                if (valid || self->mimo.balanceAt == 0) {
+                    self->mimo = *st;
+                } else {
+                    self->mimo.balanceError = st->balanceError;
+                }
+                self->fireToasts(self->notifier.observeMiMo(self->mimo, self->settings));
                 self->layoutOverlays();
                 for (auto &o : self->overlays) o->render();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();

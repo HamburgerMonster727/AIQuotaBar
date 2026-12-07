@@ -20,6 +20,8 @@ struct TaskbarOverlay {
     HWND host = nullptr;
     WidgetLayout layout;
     bool hover = false;
+    bool mouseTracked = false;
+    bool animTimerOn = false;
     bool dragging = false;
     bool blocked = false;
     bool placed = false;
@@ -42,6 +44,7 @@ struct TaskbarOverlay {
     void dragTo(POINT pt);
     void finishDrag(bool cancel = false);
     void render();
+    void ensureAnimTimer();
     void tick(int64_t nowMs);
 
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
@@ -57,7 +60,14 @@ struct FlyoutController {
     FlyoutHitMap hits;
     std::unique_ptr<Surface> surface;
     int hoverTarget = 0;
+    int agyScroll = 0;
+    int cdxScroll = 0;
     int dshScroll = 0;
+    int mimoScroll = 0;
+    int agySelectedDay = -1;
+    int cdxSelectedDay = -1;
+    int dshSelectedDay = -1;
+    int mimoSelectedDay = -1;
     bool visible = false;
     std::optional<bool> lastBackdropDark;
     bool showGuardToast = false;
@@ -90,6 +100,14 @@ struct Application {
     AgyState agy;
     CodexState cdx;
     DeepSeekState dsh;
+    MiMoState mimo;
+    LocalUsageTracker usageTracker;
+    LocalPlatformStats agyStats;
+    LocalPlatformStats cdxStats;
+    DeepSeek30Data dsh30;
+    MiMo30Data mimo30;
+    bool dsh30Busy = false;
+    bool mimo30Busy = false;
     SlotAnim anim;
     QuotaHistory history;
     NotificationEngine notifier;
@@ -109,11 +127,17 @@ struct Application {
     bool agyRefreshReq = false;
     bool cdxRefreshReq = false;
     bool dshRefreshReq = false;
+    bool mimoRefreshReq = false;
 
     std::thread agyThread;
     std::thread cdxThread;
     std::thread dshThread;
+    std::thread mimoThread;
     std::thread uiaThread;
+    std::thread stats30Thread;
+    std::atomic<bool> stats30Stop{false};
+    std::thread localStatsThread;
+    std::atomic<bool> localStatsBusy{false};
 
     explicit Application(bool mock = false);
     ~Application();
@@ -127,7 +151,15 @@ struct Application {
     void applySettings(const Settings &next, bool saveDisk = true);
     void toggleBarFromFlyout(BarKind kind);
     void toggleMergeFromFlyout();
+    void collapseOtherFlyoutDetails(BarKind keep);
+    void toggleAgyDetailFromFlyout();
+    void toggleCdxDetailFromFlyout();
+    void setAgyStatsMetricFromFlyout(const std::string &metric);
+    void setCdxStatsMetricFromFlyout(const std::string &metric);
     void toggleDshDetailFromFlyout();
+    void toggleMiMoDetailFromFlyout();
+    void refreshLocalStatsAsync(bool wantAgy = true, bool wantCdx = true);
+    void requestRemote30Days(bool wantDsh, bool wantMimo, bool force = false);
     void openSettings(HMONITOR mon = nullptr, int page = -1);
     void fireToasts(const std::vector<ToastEvent> &events);
     void flushToastQueue();
@@ -142,6 +174,7 @@ struct Application {
     void runAgyWorker();
     void runCodexWorker();
     void runDeepSeekWorker();
+    void runMiMoWorker();
     void runUiaWorker();
 
     static LRESULT CALLBACK controllerProc(HWND, UINT, WPARAM, LPARAM);

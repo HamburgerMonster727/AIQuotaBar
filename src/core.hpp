@@ -40,8 +40,8 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 using namespace Gdiplus;
 
-constexpr wchar_t AppVersion[] = L"0.1.0";
-constexpr char AppVersionUtf8[] = "0.1.0";
+constexpr wchar_t AppVersion[] = L"1.0";
+constexpr char AppVersionUtf8[] = "1.0";
 constexpr wchar_t AppName[] = L"AI Quota Bar";
 constexpr wchar_t AppUserModelId[] = L"AIQuotaBar.Native.Win11";
 
@@ -50,6 +50,9 @@ constexpr UINT MsgCodexUpdate = WM_APP + 2;
 constexpr UINT MsgDeepSeekUpdate = WM_APP + 3;
 constexpr UINT MsgTaskbarUpdate = WM_APP + 4;
 constexpr UINT MsgOpenSettings = WM_APP + 5;
+constexpr UINT MsgMiMoUpdate = WM_APP + 6;
+constexpr UINT MsgStats30Update = WM_APP + 7;
+constexpr UINT MsgLocalStatsUpdate = WM_APP + 8;
 constexpr UINT MsgTray = WM_APP + 12;
 
 constexpr UINT CmdTraySettings = 40001;
@@ -57,7 +60,7 @@ constexpr UINT CmdTrayRefresh = 40002;
 constexpr UINT CmdTrayToggleHide = 40003;
 constexpr UINT CmdTrayExit = 40004;
 
-enum class BarKind { Merged, Agy, Codex, DeepSeek };
+enum class BarKind { Merged, Agy, Codex, DeepSeek, MiMo };
 
 struct StylePref {
     bool remaining = true;
@@ -192,9 +195,13 @@ struct Settings {
     bool notifyOnlyIfUsed = true;
     bool notifyLow5h = true;        // <= 20%
     bool notifyLow7d = true;        // <= 10%
-    bool notifyCardAdded = true;    // hourly check
+    bool notifyCardAdded = true;    // real-time check
     bool notifyCardTomorrow = true; // 1 calendar day diff
     bool notifyCardOneHour = true;  // <= 60 mins
+    bool notifyDshLowBalance = true;
+    double notifyDshLowThreshold = 5.0;  // RMB
+    bool notifyMimoLowBalance = true;
+    double notifyMimoLowThreshold = 5.0; // RMB
 
     // Antigravity (AGY)
     bool agyEnabled = true;
@@ -202,9 +209,12 @@ struct Settings {
     bool agyShow5h = true;
     bool agyShow7d = true;
     bool agyShowCredits = true;
+    bool agyShowStats = true;       // show 7-day chart in Acrylic flyout
+    std::string agyStatsMetric = "tokens"; // "tokens" or "pct"
+    bool agyDetailOpen = false;
     std::string agyPlanBadge = "Pro"; // "auto", "Plus", "Pro", "Ultra", "Free", "none"
     std::wstring agyPath;
-    bool agyUseStatusLine = true;
+    bool agyUseStatusLine = false;
     int agyInterval = 30;
 
     // Codex (CDX)
@@ -213,6 +223,9 @@ struct Settings {
     std::optional<bool> cdxShow5h;
     std::optional<bool> cdxShow7d;
     bool cdxShowResetCards = true;
+    bool cdxShowStats = true;       // show 7-day chart in Acrylic flyout
+    std::string cdxStatsMetric = "tokens"; // "tokens" or "pct"
+    bool cdxDetailOpen = false;
     std::wstring cdxPath;
     int cdxInterval = 30;
 
@@ -222,6 +235,12 @@ struct Settings {
     bool dshShowIcon = true;
     bool dshDetailOpen = false;
     int dshInterval = 60;
+
+    // Xiaomi MiMo (Pay-As-You-Go)
+    bool mimoEnabled = false;
+    bool mimoShowIcon = true;
+    bool mimoDetailOpen = false;
+    int mimoInterval = 60;
 
     bool effectiveDark() const {
         if (themeMode == "dark") return true;
@@ -237,18 +256,19 @@ struct Settings {
     StylePref &prefMut() { return prefs[styleIndex()]; }
 
     int enabledCount() const {
-        return int(agyEnabled) + int(cdxEnabled) + int(dshEnabled);
+        return int(agyEnabled) + int(cdxEnabled) + int(dshEnabled) + int(mimoEnabled);
     }
     bool canToggleOff(BarKind k) const {
         if (enabledCount() <= 1) {
             if (k == BarKind::Agy && agyEnabled) return false;
             if (k == BarKind::Codex && cdxEnabled) return false;
             if (k == BarKind::DeepSeek && dshEnabled) return false;
+            if (k == BarKind::MiMo && mimoEnabled) return false;
         }
         return true;
     }
     void ensureAtLeastOne() {
-        if (!agyEnabled && !cdxEnabled && !dshEnabled) agyEnabled = true;
+        if (!agyEnabled && !cdxEnabled && !dshEnabled && !mimoEnabled) agyEnabled = true;
     }
     bool cdxHourVisible(const CodexState &c) const {
         return cdxShow5h.value_or(!c.weekOnlyPlan());

@@ -50,6 +50,16 @@
 
 ![设置中心-数据统计](docs/images/settings-stats.png)
 
+- **四大平台独立配置页**（自动发现 CLI、一键获取浏览器登录态、Windows 凭据管理器加密托管与一键连通性测试）
+
+| Antigravity (AGY) | OpenAI Codex (CDX) |
+| :---: | :---: |
+| ![Antigravity设置](docs/images/settings-agy.png) | ![Codex设置](docs/images/settings-codex.png) |
+
+| DeepSeek (DSH) | 小米 MiMo |
+| :---: | :---: |
+| ![DeepSeek设置](docs/images/settings-deepseek.png) | ![MiMo设置](docs/images/settings-mimo.png) |
+
 - **精细化独立通知与自定义余额预警**
 
 ![设置中心-通知](docs/images/settings-notify.png)

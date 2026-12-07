@@ -174,7 +174,28 @@ void drawUiText(Graphics &g, const std::wstring &text, RectF area, float size, C
         Font font(f, sz, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
         RectF m;
         g.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &m);
-        if (m.Width <= area.Width + 2.f || sz <= 7.5f) {
+        if (m.Width <= area.Width || sz <= 7.5f) {
+            g.DrawString(text.c_str(), -1, &font, area, &fmt, &br);
+            return;
+        }
+    }
+}
+
+static void drawTightNumber(Graphics &g, const std::wstring &text, RectF area, float size, Color c,
+                            bool bold, bool centered) {
+    FontFamily en(L"Segoe UI");
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    SolidBrush br(c);
+    StringFormat fmt(StringFormat::GenericTypographic());
+    fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    fmt.SetLineAlignment(StringAlignmentCenter);
+    fmt.SetAlignment(centered ? StringAlignmentCenter : StringAlignmentNear);
+    fmt.SetTrimming(StringTrimmingNone);
+    for (float sz = size; sz >= 7.f; sz -= 0.5f) {
+        Font font(&en, sz, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+        RectF m;
+        g.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &fmt, &m);
+        if (m.Width <= area.Width || sz <= 7.5f) {
             g.DrawString(text.c_str(), -1, &font, area, &fmt, &br);
             return;
         }
@@ -339,10 +360,10 @@ struct QuotaSlot {
 };
 
 static int styleCellWidth(const std::string &style, bool percent) {
-    if (style == "gauges") return percent ? 64 : 52;
-    if (style == "badges") return percent ? 65 : 54;
+    if (style == "gauges") return percent ? 67 : 55;
+    if (style == "badges") return percent ? 68 : 56;
     if (style == "outlined") return 34;
-    if (style == "ticks") return percent ? 62 : 50;
+    if (style == "ticks") return percent ? 66 : 54;
     if (style == "side") return percent ? 48 : 38;
     return percent ? 46 : 36; // underline, plain
 }
@@ -376,7 +397,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
                               RectF(ring.X + 3 * sc, ring.Y + 3 * sc, ring.Width - 6 * sc, ring.Height - 6 * sc),
                               9.5f * sc, stale ? acc : ink, true);
             txt = RectF(ring.GetRight() + 4.5f * sc, cell.Y, std::max(1.f, cell.GetRight() - ring.GetRight() - 4.5f * sc), cell.Height);
-            drawUiText(g, numberLabel(sl.q, pref.percent), txt, 13.5f * sc, stale ? acc : ink, true, false);
+            drawTightNumber(g, numberLabel(sl.q, pref.percent), txt, 13.5f * sc, stale ? acc : ink, true, false);
             continue;
         }
         if (s.style == "outlined") {
@@ -400,7 +421,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
                 roundPath(gp, tag, 3.5f * sc);
                 drawProgressOutline(g, gp, track, acc, 1.8f * sc, fill);
             }
-            drawUiText(g, sl.is5h ? L"5h" : L"7d", tag, 10.f * sc, acc, true, true);
+            drawTightNumber(g, sl.is5h ? L"5h" : L"7d", tag, 10.f * sc, acc, true, true);
             float gapX = (s.style == "badges" ? 4.5f : 3.5f) * sc;
             txt = RectF(tag.GetRight() + gapX, cell.Y, std::max(1.f, cell.GetRight() - tag.GetRight() - gapX), cell.Height);
         }
@@ -423,8 +444,8 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
 
         double numProg = (s.style == "plain" && pref.animate) ? sl.progress : 1.0;
         Color numCol = (stale || s.style == "plain") ? acc : ink;
-        drawUiText(g, numberLabel(sl.q, pref.percent, numProg), txt, 13.5f * sc, numCol, true,
-                   s.style == "underline" || s.style == "plain");
+        drawTightNumber(g, numberLabel(sl.q, pref.percent, numProg), txt, 13.5f * sc, numCol, true,
+                        s.style == "underline" || s.style == "plain");
     }
 }
 

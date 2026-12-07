@@ -54,6 +54,8 @@
 
 ![设置中心-通知](docs/images/settings-notify.png)
 
+![Windows 11 系统通知弹窗示例](docs/images/notifications-showcase.png)
+
 ---
 
 ## 核心功能

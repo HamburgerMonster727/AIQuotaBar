@@ -1,0 +1,557 @@
+#include "core.hpp"
+#include <ctime>
+
+namespace aqb {
+
+std::wstring wide(const std::string &s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n);
+    return out;
+}
+
+std::string utf8(const std::wstring &s) {
+    if (s.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring lowerW(std::wstring s) {
+    for (auto &c : s) c = towlower(c);
+    return s;
+}
+
+std::string lowerA(std::string s) {
+    for (auto &c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+fs::path executablePath() {
+    std::wstring buf(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, buf.data(), DWORD(buf.size()));
+    buf.resize(n);
+    return fs::path(buf);
+}
+
+fs::path dataDirectory() {
+    PWSTR local = nullptr;
+    fs::path base;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) && local) {
+        base = fs::path(local);
+        CoTaskMemFree(local);
+    } else {
+        base = executablePath().parent_path();
+    }
+    auto dir = base / L"AIQuotaBar";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+fs::path codexHomeDir() {
+    wchar_t buf[4096]{};
+    DWORD n = GetEnvironmentVariableW(L"CODEX_HOME", buf, 4096);
+    if (n > 0 && n < 4096) return fs::path(buf);
+    PWSTR profile = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile)) && profile) {
+        fs::path p(profile);
+        CoTaskMemFree(profile);
+        return p / L".codex";
+    }
+    return {};
+}
+
+std::wstring quoteArg(const std::wstring &s) {
+    return L"\"" + s + L"\"";
+}
+
+int64_t utcNow() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+bool systemLightTheme() {
+    DWORD value = 0, size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) {
+        return value != 0;
+    }
+    return false;
+}
+
+bool motionEnabled() {
+    BOOL enabled = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
+    return enabled != FALSE;
+}
+
+std::wstring formatLocalTime(int64_t utcSec, bool withDate) {
+    if (utcSec <= 0) return L"--";
+    std::time_t t = static_cast<std::time_t>(utcSec);
+    std::tm local{};
+    if (localtime_s(&local, &t) != 0) return L"--";
+    wchar_t buf[64]{};
+    wcsftime(buf, 64, withDate ? L"%m/%d %H:%M" : L"%H:%M:%S", &local);
+    return buf;
+}
+
+std::wstring formatShortCountdown(int64_t resetsAt, int64_t now) {
+    if (resetsAt <= 0) return L"满额待用";
+    int64_t diff = resetsAt - now;
+    if (diff <= 0) return L"即将重置";
+    int64_t mins = (diff + 59) / 60;
+    int64_t days = mins / 1440;
+    int64_t hours = (mins % 1440) / 60;
+    int64_t remMins = mins % 60;
+    std::wostringstream ss;
+    if (days > 0) ss << days << L"天" << hours << L"h";
+    else if (hours > 0) ss << hours << L"h" << remMins << L"m";
+    else ss << remMins << L"m";
+    return ss.str();
+}
+
+int64_t parseIsoUtc(const std::string &iso) {
+    if (iso.size() < 19) return 0;
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) != 6) return 0;
+    if (y <= 1970) return 0;
+    std::tm t{};
+    t.tm_year = y - 1900;
+    t.tm_mon = mo - 1;
+    t.tm_mday = d;
+    t.tm_hour = h;
+    t.tm_min = mi;
+    t.tm_sec = s;
+    int64_t epoch = static_cast<int64_t>(_mkgmtime(&t));
+    return epoch > 0 ? epoch : 0;
+}
+
+int calendarDayDiffLocal(int64_t nowUtc, int64_t targetUtc) {
+    if (targetUtc <= 0) return -999;
+    std::time_t t1 = static_cast<std::time_t>(nowUtc);
+    std::time_t t2 = static_cast<std::time_t>(targetUtc);
+    std::tm l1{}, l2{};
+    if (localtime_s(&l1, &t1) != 0 || localtime_s(&l2, &t2) != 0) return -999;
+    l1.tm_hour = 12; l1.tm_min = 0; l1.tm_sec = 0; l1.tm_isdst = -1;
+    l2.tm_hour = 12; l2.tm_min = 0; l2.tm_sec = 0; l2.tm_isdst = -1;
+    double secs = difftime(mktime(&l2), mktime(&l1));
+    return int(std::llround(secs / 86400.0));
+}
+
+std::string localDateKey(int64_t utcSec) {
+    if (utcSec <= 0) return {};
+    std::time_t t = static_cast<std::time_t>(utcSec);
+    std::tm l{};
+    if (localtime_s(&l, &t) != 0) return {};
+    char buf[16]{};
+    strftime(buf, sizeof(buf), "%Y-%m-%d", &l);
+    return buf;
+}
+
+std::string hashKey(const std::string &value) {
+    if (value.empty()) return {};
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : value) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    std::ostringstream ss;
+    ss << std::hex << std::setw(16) << std::setfill('0') << h;
+    return ss.str();
+}
+
+std::wstring maskEmail(const std::string &email) {
+    auto at = email.find('@');
+    if (at == std::string::npos || at == 0) return wide(email);
+    std::string local = email.substr(0, at);
+    std::string domain = email.substr(at);
+    if (local.size() <= 2) return wide(local.substr(0, 1) + "***" + domain);
+    return wide(local.substr(0, 2) + "***" + domain);
+}
+
+Color parseColor(const std::string &hex, Color fallback) {
+    if (hex.size() == 7 && hex[0] == '#') {
+        unsigned r = 0, g = 0, b = 0;
+        if (sscanf(hex.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3)
+            return Color(255, BYTE(r), BYTE(g), BYTE(b));
+    }
+    return fallback;
+}
+
+std::string hexColor(Color c) {
+    char buf[16]{};
+    snprintf(buf, sizeof(buf), "#%02X%02X%02X", c.GetR(), c.GetG(), c.GetB());
+    return buf;
+}
+
+static bool jBool(const json &j, const char *k, bool def) {
+    return j.contains(k) && j[k].is_boolean() ? j[k].get<bool>() : def;
+}
+static int jInt(const json &j, const char *k, int def, int lo, int hi) {
+    if (!j.contains(k) || !j[k].is_number_integer()) return def;
+    return std::clamp(j[k].get<int>(), lo, hi);
+}
+static std::string jStr(const json &j, const char *k, const std::string &def) {
+    return j.contains(k) && j[k].is_string() ? j[k].get<std::string>() : def;
+}
+
+Settings Settings::fromJson(const json &j) {
+    Settings s;
+    if (!j.is_object()) return s;
+    s.themeMode = jStr(j, "themeMode", "dark");
+    s.merged = jBool(j, "merged", true);
+    s.style = jStr(j, "style", "ticks");
+    if (j.contains("scale") && j["scale"].is_number())
+        s.scale = std::clamp(j["scale"].get<double>(), 0.6, 1.4);
+    if (j.contains("flyoutScale") && j["flyoutScale"].is_number())
+        s.flyoutScale = std::clamp(j["flyoutScale"].get<double>(), 0.7, 1.4);
+    s.agy5hColor = jStr(j, "agy5hColor", "#60A5FA");
+    s.agy7dColor = jStr(j, "agy7dColor", "#A78BFA");
+    s.cdx5hColor = jStr(j, "cdx5hColor", "#EF4444");
+    s.cdx7dColor = jStr(j, "cdx7dColor", "#38BDF8");
+    s.warnColoring = jBool(j, "warnColoring", true);
+    s.backgroundOpacity = jInt(j, "backgroundOpacity", 0, 0, 100);
+    s.iconOpacity = jInt(j, "iconOpacity", 100, 10, 100);
+    s.showBrandIcons = jBool(j, "showBrandIcons", true);
+    s.letters = jBool(j, "letters", true);
+
+    if (j.contains("stylePrefs") && j["stylePrefs"].is_object()) {
+        for (size_t i = 0; i < StyleIds.size(); ++i) {
+            auto it = j["stylePrefs"].find(StyleIds[i]);
+            if (it != j["stylePrefs"].end() && it->is_object()) {
+                s.prefs[i].remaining = jBool(*it, "remaining", true);
+                s.prefs[i].percent = jBool(*it, "percent", true);
+                s.prefs[i].animate = jBool(*it, "animate", true);
+            }
+        }
+    }
+
+    s.displayMode = jStr(j, "displayMode", "all");
+    if (j.contains("displays") && j["displays"].is_array()) {
+        for (auto &d : j["displays"])
+            if (d.is_string()) s.displays.push_back(d.get<std::string>());
+    }
+    s.avoidIcons = jBool(j, "avoidIcons", true);
+    s.hideFullscreen = jBool(j, "hideFullscreen", true);
+    s.flyoutGrid = jBool(j, "flyoutGrid", true);
+    if (j.contains("savedPositions") && j["savedPositions"].is_object()) {
+        for (auto it = j["savedPositions"].begin(); it != j["savedPositions"].end(); ++it) {
+            if (it.value().is_number_integer()) s.savedPositions[it.key()] = it.value().get<int>();
+        }
+    }
+
+    s.notifyEnabled = jBool(j, "notifyEnabled", true);
+    s.notifyGeminiReset = jBool(j, "notifyGeminiReset", true);
+    s.notifyClaudeReset = jBool(j, "notifyClaudeReset", true);
+    s.notifyCodexReset = jBool(j, "notifyCodexReset", true);
+    s.notifyOnlyIfUsed = jBool(j, "notifyOnlyIfUsed", true);
+    s.notifyLow5h = jBool(j, "notifyLow5h", true);
+    s.notifyLow7d = jBool(j, "notifyLow7d", true);
+    s.notifyCardAdded = jBool(j, "notifyCardAdded", true);
+    s.notifyCardTomorrow = jBool(j, "notifyCardTomorrow", true);
+    s.notifyCardOneHour = jBool(j, "notifyCardOneHour", true);
+
+    s.agyEnabled = jBool(j, "agyEnabled", true);
+    s.agyFollowApp = jBool(j, "agyFollowApp", false);
+    s.agyShow5h = jBool(j, "agyShow5h", true);
+    s.agyShow7d = jBool(j, "agyShow7d", true);
+    s.agyShowCredits = jBool(j, "agyShowCredits", true);
+    s.agyPlanBadge = jStr(j, "agyPlanBadge", "Pro");
+    s.agyPath = wide(jStr(j, "agyPath", ""));
+    s.agyUseStatusLine = jBool(j, "agyUseStatusLine", true);
+    s.agyInterval = jInt(j, "agyInterval", 30, 15, 300);
+
+    s.cdxEnabled = jBool(j, "cdxEnabled", true);
+    s.cdxFollowApp = jBool(j, "cdxFollowApp", false);
+    if (j.contains("cdxShow5h") && j["cdxShow5h"].is_boolean()) s.cdxShow5h = j["cdxShow5h"].get<bool>();
+    if (j.contains("cdxShow7d") && j["cdxShow7d"].is_boolean()) s.cdxShow7d = j["cdxShow7d"].get<bool>();
+    s.cdxShowResetCards = jBool(j, "cdxShowResetCards", true);
+    s.cdxPath = wide(jStr(j, "cdxPath", ""));
+    s.cdxInterval = jInt(j, "cdxInterval", 30, 15, 300);
+
+    s.dshEnabled = jBool(j, "dshEnabled", true);
+    s.dshFollowHarness = jBool(j, "dshFollowHarness", false);
+    s.dshShowIcon = jBool(j, "dshShowIcon", true);
+    s.dshDetailOpen = jBool(j, "dshDetailOpen", false);
+    s.dshInterval = jInt(j, "dshInterval", 60, 30, 300);
+
+    s.ensureAtLeastOne();
+    return s;
+}
+
+json Settings::toJson() const {
+    json sp = json::object();
+    for (size_t i = 0; i < StyleIds.size(); ++i) {
+        sp[StyleIds[i]] = {
+            {"remaining", prefs[i].remaining},
+            {"percent", prefs[i].percent},
+            {"animate", prefs[i].animate}
+        };
+    }
+    json j = {
+        {"themeMode", themeMode},
+        {"merged", merged},
+        {"style", style},
+        {"scale", scale},
+        {"flyoutScale", flyoutScale},
+        {"agy5hColor", agy5hColor},
+        {"agy7dColor", agy7dColor},
+        {"cdx5hColor", cdx5hColor},
+        {"cdx7dColor", cdx7dColor},
+        {"warnColoring", warnColoring},
+        {"backgroundOpacity", backgroundOpacity},
+        {"iconOpacity", iconOpacity},
+        {"showBrandIcons", showBrandIcons},
+        {"letters", letters},
+        {"stylePrefs", sp},
+        {"displayMode", displayMode},
+        {"displays", displays},
+        {"avoidIcons", avoidIcons},
+        {"hideFullscreen", hideFullscreen},
+        {"flyoutGrid", flyoutGrid},
+        {"savedPositions", savedPositions},
+        {"notifyEnabled", notifyEnabled},
+        {"notifyGeminiReset", notifyGeminiReset},
+        {"notifyClaudeReset", notifyClaudeReset},
+        {"notifyCodexReset", notifyCodexReset},
+        {"notifyOnlyIfUsed", notifyOnlyIfUsed},
+        {"notifyLow5h", notifyLow5h},
+        {"notifyLow7d", notifyLow7d},
+        {"notifyCardAdded", notifyCardAdded},
+        {"notifyCardTomorrow", notifyCardTomorrow},
+        {"notifyCardOneHour", notifyCardOneHour},
+        {"agyEnabled", agyEnabled},
+        {"agyFollowApp", agyFollowApp},
+        {"agyShow5h", agyShow5h},
+        {"agyShow7d", agyShow7d},
+        {"agyShowCredits", agyShowCredits},
+        {"agyPlanBadge", agyPlanBadge},
+        {"agyPath", utf8(agyPath)},
+        {"agyUseStatusLine", agyUseStatusLine},
+        {"agyInterval", agyInterval},
+        {"cdxEnabled", cdxEnabled},
+        {"cdxFollowApp", cdxFollowApp},
+        {"cdxShowResetCards", cdxShowResetCards},
+        {"cdxPath", utf8(cdxPath)},
+        {"cdxInterval", cdxInterval},
+        {"dshEnabled", dshEnabled},
+        {"dshFollowHarness", dshFollowHarness},
+        {"dshShowIcon", dshShowIcon},
+        {"dshDetailOpen", dshDetailOpen},
+        {"dshInterval", dshInterval}
+    };
+    if (cdxShow5h) j["cdxShow5h"] = *cdxShow5h;
+    if (cdxShow7d) j["cdxShow7d"] = *cdxShow7d;
+    return j;
+}
+
+Settings Settings::load() {
+    auto file = dataDirectory() / L"settings.json";
+    std::ifstream in(file);
+    if (!in) return Settings{};
+    try {
+        json j;
+        in >> j;
+        return fromJson(j);
+    } catch (...) {
+        return Settings{};
+    }
+}
+
+void Settings::save() const {
+    auto dir = dataDirectory();
+    auto tmp = dir / L"settings.json.tmp";
+    auto dst = dir / L"settings.json";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    out << toJson().dump(2);
+    out.close();
+    MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+std::vector<MonitorInfoEx> enumerateMonitors() {
+    std::vector<MonitorInfoEx> list;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
+        auto &v = *reinterpret_cast<std::vector<MonitorInfoEx> *>(lp);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hm, &mi)) return TRUE;
+        MonitorInfoEx m;
+        m.handle = hm;
+        m.bounds = mi.rcMonitor;
+        m.work = mi.rcWork;
+        m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        m.name = mi.szDevice;
+        UINT dx = 96, dy = 96;
+        using GetDpiFn = HRESULT(WINAPI *)(HMONITOR, int, UINT *, UINT *);
+        static auto fn = reinterpret_cast<GetDpiFn>(
+            GetProcAddress(LoadLibraryW(L"shcore.dll"), "GetDpiForMonitor"));
+        if (fn && SUCCEEDED(fn(hm, 0, &dx, &dy)) && dx > 0) m.dpi = int(dx);
+        v.push_back(m);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&list));
+    return list;
+}
+
+std::vector<MonitorInfoEx> selectedMonitors(const Settings &s) {
+    auto all = enumerateMonitors();
+    if (all.empty() || s.displayMode == "all") return all;
+    std::vector<MonitorInfoEx> res;
+    if (s.displayMode == "primary") {
+        for (auto &m : all) if (m.primary) res.push_back(m);
+    } else {
+        for (auto &m : all) {
+            auto n = utf8(m.name);
+            if (std::find(s.displays.begin(), s.displays.end(), n) != s.displays.end())
+                res.push_back(m);
+        }
+    }
+    if (res.empty() && !all.empty()) res.push_back(all.front());
+    return res;
+}
+
+HWND taskbarWindowForMonitor(HMONITOR monitor) {
+    struct Search { HMONITOR target; HWND found = nullptr; } s{monitor};
+    auto check = [&](HWND w) {
+        if (!w || !IsWindowVisible(w)) return;
+        RECT r{};
+        if (!GetWindowRect(w, &r)) return;
+        if (MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) == s.target) s.found = w;
+    };
+    check(FindWindowW(L"Shell_TrayWnd", nullptr));
+    if (s.found) return s.found;
+    HWND sec = nullptr;
+    while ((sec = FindWindowExW(nullptr, sec, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr) {
+        check(sec);
+        if (s.found) return s.found;
+    }
+    return nullptr;
+}
+
+HMONITOR fullscreenMonitorForWindow(HWND window) {
+    if (!window || window == GetDesktopWindow() || window == GetShellWindow() ||
+        !IsWindowVisible(window) || IsIconic(window))
+        return nullptr;
+    if (IsZoomed(window) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
+        return nullptr;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
+        return nullptr;
+    RECT bounds{};
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
+        !GetWindowRect(window, &bounds))
+        return nullptr;
+    HMONITOR mon = MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL);
+    MONITORINFO info{sizeof(info)};
+    if (!mon || !GetMonitorInfoW(mon, &info)) return nullptr;
+    const RECT &sc = info.rcMonitor;
+    return (bounds.left <= sc.left && bounds.top <= sc.top &&
+            bounds.right >= sc.right && bounds.bottom >= sc.bottom) ? mon : nullptr;
+}
+
+HMONITOR foregroundFullscreenMonitor() {
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (!fg || !GetWindowThreadProcessId(fg, &pid) || pid == GetCurrentProcessId()) return nullptr;
+    return fullscreenMonitorForWindow(fg);
+}
+
+bool startupEnabled() {
+    wchar_t buf[2048]{};
+    DWORD sz = sizeof(buf);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                        L"AIQuotaBar", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS;
+}
+
+bool setStartup(bool enabled) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+        return false;
+    LONG rc = ERROR_SUCCESS;
+    if (enabled) {
+        auto val = quoteArg(executablePath().wstring());
+        rc = RegSetValueExW(key, L"AIQuotaBar", 0, REG_SZ,
+                            reinterpret_cast<const BYTE *>(val.c_str()),
+                            DWORD((val.size() + 1) * sizeof(wchar_t)));
+    } else {
+        rc = RegDeleteValueW(key, L"AIQuotaBar");
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+static bool anyProcessMatch(const std::vector<std::wstring> &names) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    bool found = false;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            auto exe = lowerW(pe.szExeFile);
+            for (auto &n : names) {
+                if (exe == n) { found = true; break; }
+            }
+            if (found) break;
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+bool agyProcessRunning() {
+    return anyProcessMatch({L"antigravity.exe", L"agy.exe"});
+}
+bool codexProcessRunning() {
+    return anyProcessMatch({L"chatgpt.exe", L"codex.exe"});
+}
+bool harnessProcessRunning() {
+    return anyProcessMatch({L"harness.exe", L"deepseekharness.exe"});
+}
+
+std::wstring numberLabel(const std::optional<WindowQuota> &q, bool percent, double progress) {
+    if (!q) return L"--";
+    int val = int(std::lround(std::clamp(q->remaining * progress, 0.0, 100.0)));
+    return std::to_wstring(val) + (percent ? L"%" : L"");
+}
+
+std::wstring percentPrecise(const std::optional<WindowQuota> &q) {
+    if (!q) return L"--";
+    std::wostringstream ss;
+    ss << std::fixed << std::setprecision(2) << std::clamp(q->remaining, 0.0, 100.0) << L"%";
+    return ss.str();
+}
+
+void SlotAnim::observe(const AgyState &a, const CodexState &c, bool enabled, int64_t now) {
+    auto check = [&](const std::optional<WindowQuota> &q, double &last, int64_t &start) {
+        if (!q) return;
+        if (enabled && (last < 0 || (q->remaining >= 99.0 && last < 95.0)))
+            start = now;
+        last = q->remaining;
+    };
+    check(a.gemini5h, lastAgy5h, agy5hStart);
+    check(a.gemini7d, lastAgy7d, agy7dStart);
+    check(c.hour, lastCdx5h, cdx5hStart);
+    check(c.week, lastCdx7d, cdx7dStart);
+}
+
+double SlotAnim::progress(int64_t start, int64_t now) const {
+    if (start < 0 || !motionEnabled()) return 1.0;
+    double t = std::clamp(double(now - start) / 620.0, 0.0, 1.0);
+    return 1.0 - std::pow(1.0 - t, 3.0);
+}
+
+bool SlotAnim::running(int64_t now) const {
+    auto active = [&](int64_t s) { return s >= 0 && now - s < 650; };
+    return motionEnabled() && (active(agy5hStart) || active(agy7dStart) || active(cdx5hStart) || active(cdx7dStart));
+}
+
+} // namespace aqb

@@ -1,0 +1,80 @@
+#pragma once
+#include "core.hpp"
+#include "deepseek.hpp"
+
+namespace aqb {
+
+struct HistoryPoint {
+    int64_t t = 0;
+    double remaining = 0.0;
+};
+
+struct HistorySeries {
+    std::string id;         // "gemini_5h", "gemini_7d", "claude_5h", "claude_7d", "codex_5h", "codex_7d"
+    std::string accountKey;
+    int64_t resetsAt = 0;
+    int windowMins = 300;
+    std::vector<HistoryPoint> points;
+};
+
+class QuotaHistory {
+    std::map<std::string, HistorySeries> series_;
+    bool dirty_ = false;
+    int64_t lastSave_ = 0;
+
+    void recordPoint(const std::string &id, const std::string &accountKey,
+                     const std::optional<WindowQuota> &q, int defaultMins, int64_t now);
+
+public:
+    void load();
+    void save(bool force = false);
+    void clear();
+    void observeAgy(const AgyState &a, int64_t now = utcNow());
+    void observeCodex(const CodexState &c, int64_t now = utcNow());
+    const HistorySeries *find(const std::string &id) const;
+    void seedMock(int64_t now = utcNow());
+};
+
+struct ToastEvent {
+    std::wstring title;
+    std::wstring body;
+    std::string tag; // e.g. "gemini_5h_reset", "codex_card_gain"
+    bool urgent = false;
+};
+
+class NotificationEngine {
+    struct WindowTrack {
+        bool initialized = false;
+        double lastRemaining = 100.0;
+        double minInCycle = 100.0;
+        int64_t lastResetsAt = 0;
+        int64_t lowAlertedReset = -1;
+        int64_t resetAlertedReset = -1;
+    };
+
+    std::string agyAccount_;
+    std::string cdxAccount_;
+    std::map<std::string, WindowTrack> tracks_;
+
+    // Codex reset card tracking
+    bool cardBaselineReady_ = false;
+    int cardBaselineCount_ = 0;
+    int64_t lastCardHourlyCheck_ = 0;
+    std::string tomorrowAlertedKey_;
+    std::string oneHourAlertedKey_;
+
+    void resetPrefix(const std::string &prefix);
+    void checkWindow(const std::string &key, const std::wstring &modelName, bool is5h,
+                     const std::optional<WindowQuota> &q, bool allowReset, bool allowLow,
+                     bool onlyIfUsed, int64_t now, std::vector<ToastEvent> &out);
+
+public:
+    std::vector<ToastEvent> observeAgy(const AgyState &a, const Settings &s, int64_t now = utcNow());
+    std::vector<ToastEvent> observeCodex(const CodexState &c, const Settings &s, int64_t now = utcNow());
+};
+
+// Native Windows 11 Notification Center delivery
+void registerAppUserModelId();
+bool sendWin11Toast(HWND trayOwner, UINT trayId, const ToastEvent &ev);
+
+} // namespace aqb

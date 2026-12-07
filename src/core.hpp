@@ -1,0 +1,299 @@
+#pragma once
+#ifndef UNICODE
+#define UNICODE
+#define _UNICODE
+#endif
+#define NOMINMAX
+#include <windows.h>
+#include <gdiplus.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <tlhelp32.h>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+#include "vendor/json.hpp"
+
+namespace aqb {
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+using namespace Gdiplus;
+
+constexpr wchar_t AppVersion[] = L"0.1.0";
+constexpr char AppVersionUtf8[] = "0.1.0";
+constexpr wchar_t AppName[] = L"AI Quota Bar";
+constexpr wchar_t AppUserModelId[] = L"AIQuotaBar.Native.Win11";
+
+constexpr UINT MsgAgyUpdate = WM_APP + 1;
+constexpr UINT MsgCodexUpdate = WM_APP + 2;
+constexpr UINT MsgDeepSeekUpdate = WM_APP + 3;
+constexpr UINT MsgTaskbarUpdate = WM_APP + 4;
+constexpr UINT MsgOpenSettings = WM_APP + 5;
+constexpr UINT MsgTray = WM_APP + 12;
+
+constexpr UINT CmdTraySettings = 40001;
+constexpr UINT CmdTrayRefresh = 40002;
+constexpr UINT CmdTrayToggleHide = 40003;
+constexpr UINT CmdTrayExit = 40004;
+
+enum class BarKind { Merged, Agy, Codex, DeepSeek };
+
+struct StylePref {
+    bool remaining = true;
+    bool percent = true;
+    bool animate = true;
+};
+
+inline const std::vector<std::string> StyleIds = {
+    "ticks", "gauges", "underline", "badges", "plain", "outlined", "side"
+};
+inline const std::vector<std::wstring> StyleNames = {
+    L"双刻度", L"双仪表", L"细线（底线数字）", L"双徽标", L"纯数字", L"圆框数字", L"侧边数字"
+};
+constexpr int RefreshIntervals[] = {15, 30, 60, 120, 300};
+constexpr int DeepSeekIntervals[] = {60, 120, 300};
+
+// Utilities
+std::wstring wide(const std::string &s);
+std::string utf8(const std::wstring &s);
+std::wstring lowerW(std::wstring s);
+std::string lowerA(std::string s);
+fs::path executablePath();
+fs::path dataDirectory();
+fs::path codexHomeDir();
+std::wstring quoteArg(const std::wstring &s);
+int64_t utcNow();
+bool systemLightTheme();
+bool motionEnabled();
+std::wstring formatLocalTime(int64_t utcSec, bool withDate = true);
+std::wstring formatShortCountdown(int64_t resetsAt, int64_t now = utcNow());
+int64_t parseIsoUtc(const std::string &iso);
+int calendarDayDiffLocal(int64_t nowUtc, int64_t targetUtc);
+std::string localDateKey(int64_t utcSec);
+std::string hashKey(const std::string &value);
+std::wstring maskEmail(const std::string &email);
+Color parseColor(const std::string &hex, Color fallback);
+std::string hexColor(Color c);
+
+// Core Data Models
+struct WindowQuota {
+    double remaining = 0.0; // 0..100
+    int64_t resetsAt = 0;   // UTC unix seconds (0 = idle / not ticking)
+    int windowMins = 300;
+};
+
+struct AgyState {
+    std::optional<WindowQuota> gemini5h;
+    std::optional<WindowQuota> gemini7d;
+    std::optional<WindowQuota> claude5h;
+    std::optional<WindowQuota> claude7d;
+    std::optional<double> aiCredits;
+    bool useG1Credits = false;
+    std::string plan;
+    std::string accountKey;
+    std::wstring emailMasked;
+    int64_t updatedAt = 0;
+    std::wstring error = L"等待首次读取";
+    bool active = true;
+
+    bool stale(int interval, int64_t now = utcNow()) const {
+        return !error.empty() || !updatedAt || (now - updatedAt > std::max<int64_t>(90, interval * 3));
+    }
+};
+
+struct CodexResetCards {
+    int availableCount = 0;
+    int64_t nearestExpiresAt = 0; // UTC seconds, 0 if unknown/none
+    bool hasExpiryField = false;
+};
+
+struct CodexState {
+    std::optional<WindowQuota> hour;
+    std::optional<WindowQuota> week;
+    CodexResetCards resetCards;
+    std::string plan;
+    std::string accountKey;
+    std::wstring emailMasked;
+    int64_t updatedAt = 0;
+    std::wstring error = L"等待首次读取";
+    bool active = true;
+
+    bool weekOnlyPlan() const {
+        auto p = lowerA(plan);
+        return p == "pro" || p == "prolite";
+    }
+    std::wstring planLabel() const {
+        auto p = lowerA(plan);
+        if (p == "plus") return L"Plus";
+        if (p == "pro") return L"Pro";
+        if (p == "prolite") return L"Pro Lite";
+        if (p == "team") return L"Team";
+        if (p == "enterprise") return L"Enterprise";
+        if (p == "free") return L"Free";
+        return wide(plan);
+    }
+    bool stale(int interval, int64_t now = utcNow()) const {
+        return !error.empty() || !updatedAt || (now - updatedAt > std::max<int64_t>(90, interval * 3));
+    }
+};
+
+struct Settings {
+    // Appearance
+    std::string themeMode = "dark"; // "dark", "light", "system"
+    bool merged = true;             // Default: 3-in-1 single bar
+    std::string style = "ticks";    // Default: 双刻度
+    double scale = 1.0;             // 0.6..1.4
+    double flyoutScale = 1.0;       // 0.7..1.4 (Acrylic flyout window scale)
+    std::string agy5hColor = "#60A5FA";
+    std::string agy7dColor = "#A78BFA";
+    std::string cdx5hColor = "#EF4444";
+    std::string cdx7dColor = "#38BDF8";
+    bool warnColoring = true;
+    int backgroundOpacity = 0;      // 0..100
+    int iconOpacity = 100;          // 10..100
+    bool showBrandIcons = true;
+    bool letters = true;
+    std::vector<StylePref> prefs = std::vector<StylePref>(7);
+
+    // General
+    std::string displayMode = "all"; // "all", "primary", "selected"
+    std::vector<std::string> displays;
+    bool avoidIcons = true;
+    bool hideFullscreen = true;
+    bool flyoutGrid = true;         // true = 2x2 side-by-side, false = 4-row vertical
+    std::map<std::string, int> savedPositions; // "monitorName:kind" -> x
+
+    // Notifications (every item independently toggleable)
+    bool notifyEnabled = true;
+    bool notifyGeminiReset = true;
+    bool notifyClaudeReset = true;
+    bool notifyCodexReset = true;
+    bool notifyOnlyIfUsed = true;
+    bool notifyLow5h = true;        // <= 20%
+    bool notifyLow7d = true;        // <= 10%
+    bool notifyCardAdded = true;    // hourly check
+    bool notifyCardTomorrow = true; // 1 calendar day diff
+    bool notifyCardOneHour = true;  // <= 60 mins
+
+    // Antigravity (AGY)
+    bool agyEnabled = true;
+    bool agyFollowApp = false;      // false = always show
+    bool agyShow5h = true;
+    bool agyShow7d = true;
+    bool agyShowCredits = true;
+    std::string agyPlanBadge = "Pro"; // "auto", "Plus", "Pro", "Ultra", "Free", "none"
+    std::wstring agyPath;
+    bool agyUseStatusLine = true;
+    int agyInterval = 30;
+
+    // Codex (CDX)
+    bool cdxEnabled = true;
+    bool cdxFollowApp = false;      // false = always show
+    std::optional<bool> cdxShow5h;
+    std::optional<bool> cdxShow7d;
+    bool cdxShowResetCards = true;
+    std::wstring cdxPath;
+    int cdxInterval = 30;
+
+    // DeepSeek (DSH)
+    bool dshEnabled = true;
+    bool dshFollowHarness = false;  // false = always show
+    bool dshShowIcon = true;
+    bool dshDetailOpen = false;
+    int dshInterval = 60;
+
+    bool effectiveDark() const {
+        if (themeMode == "dark") return true;
+        if (themeMode == "light") return false;
+        return !systemLightTheme();
+    }
+    int styleIndex() const {
+        for (size_t i = 0; i < StyleIds.size(); ++i)
+            if (StyleIds[i] == style) return int(i);
+        return 0;
+    }
+    const StylePref &pref() const { return prefs[styleIndex()]; }
+    StylePref &prefMut() { return prefs[styleIndex()]; }
+
+    int enabledCount() const {
+        return int(agyEnabled) + int(cdxEnabled) + int(dshEnabled);
+    }
+    bool canToggleOff(BarKind k) const {
+        if (enabledCount() <= 1) {
+            if (k == BarKind::Agy && agyEnabled) return false;
+            if (k == BarKind::Codex && cdxEnabled) return false;
+            if (k == BarKind::DeepSeek && dshEnabled) return false;
+        }
+        return true;
+    }
+    void ensureAtLeastOne() {
+        if (!agyEnabled && !cdxEnabled && !dshEnabled) agyEnabled = true;
+    }
+    bool cdxHourVisible(const CodexState &c) const {
+        return cdxShow5h.value_or(!c.weekOnlyPlan());
+    }
+    bool cdxWeekVisible(const CodexState &) const {
+        return cdxShow7d.value_or(true);
+    }
+
+    static Settings fromJson(const json &j);
+    json toJson() const;
+    static Settings load();
+    void save() const;
+};
+
+// Monitors & System
+struct MonitorInfoEx {
+    HMONITOR handle = nullptr;
+    RECT bounds{}, work{};
+    bool primary = false;
+    std::wstring name;
+    int dpi = 96;
+};
+
+std::vector<MonitorInfoEx> enumerateMonitors();
+std::vector<MonitorInfoEx> selectedMonitors(const Settings &s);
+HWND taskbarWindowForMonitor(HMONITOR monitor);
+HMONITOR fullscreenMonitorForWindow(HWND window);
+HMONITOR foregroundFullscreenMonitor();
+
+bool startupEnabled();
+bool setStartup(bool enabled);
+bool agyProcessRunning();
+bool codexProcessRunning();
+bool harnessProcessRunning();
+
+std::wstring numberLabel(const std::optional<WindowQuota> &q, bool percent = true, double progress = 1.0);
+std::wstring percentPrecise(const std::optional<WindowQuota> &q);
+
+struct SlotAnim {
+    double lastAgy5h = -1, lastAgy7d = -1, lastCdx5h = -1, lastCdx7d = -1;
+    int64_t agy5hStart = -1, agy7dStart = -1, cdx5hStart = -1, cdx7dStart = -1;
+    void restartAll(int64_t now) { agy5hStart = agy7dStart = cdx5hStart = cdx7dStart = now; }
+    void observe(const AgyState &a, const CodexState &c, bool enabled, int64_t now);
+    double progress(int64_t start, int64_t now) const;
+    bool running(int64_t now) const;
+};
+
+} // namespace aqb

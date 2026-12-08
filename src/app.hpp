@@ -119,6 +119,9 @@ struct Application {
     HMONITOR fullscreenMon = nullptr;
     std::deque<ToastEvent> toastQueue;
     int64_t lastHeartbeatUtc = utcNow();
+    std::wstring lastTrayTip;
+    HANDLE netNotifyHandle = nullptr;
+    bool wtsRegistered = false;
 
     std::mutex mu;
     std::condition_variable cv;
@@ -164,10 +167,12 @@ struct Application {
     void fireToasts(const std::vector<ToastEvent> &events);
     void flushToastQueue();
     void onSystemWake();
+    void scheduleDeferredRefresh(int delayMs, bool rebaseline);
     void sendTestToast();
     void portableUninstall();
 
     void addTrayIcon();
+    void updateTrayTooltip(bool force = false);
     void removeTrayIcon();
     void showTrayMenu();
 

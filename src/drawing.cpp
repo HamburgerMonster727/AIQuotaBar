@@ -191,22 +191,34 @@ static float measureTightText(Graphics &g, const std::wstring &text, float size,
     return m.Width;
 }
 
+static float glyphInkCenterY(const FontFamily &fam, float sizePx, bool bold, const wchar_t *sample) {
+    GraphicsPath gp;
+    gp.AddString(sample, -1, &fam, bold ? FontStyleBold : FontStyleRegular, sizePx,
+                 PointF(0, 0), StringFormat::GenericTypographic());
+    RectF ink;
+    gp.GetBounds(&ink);
+    return (ink.Height > 0.5f) ? (ink.Y + ink.Height * 0.5f) : (sizePx * 0.55f);
+}
+
 static void drawTightNumber(Graphics &g, const std::wstring &text, RectF area, float size, Color c,
                             bool bold, bool centered, bool cjk = false) {
     FontFamily en(L"Segoe UI"), zh(L"Microsoft YaHei UI");
+    const FontFamily &fam = cjk ? zh : en;
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     SolidBrush br(c);
     StringFormat fmt(StringFormat::GenericTypographic());
     fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
-    fmt.SetLineAlignment(StringAlignmentCenter);
+    fmt.SetLineAlignment(StringAlignmentNear);
     fmt.SetAlignment(centered ? StringAlignmentCenter : StringAlignmentNear);
     fmt.SetTrimming(StringTrimmingNone);
+    float centerY = area.Y + area.Height * 0.5f;
     for (float sz = size; sz >= 7.f; sz -= 0.5f) {
-        Font font(cjk ? &zh : &en, sz, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+        Font font(&fam, sz, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
         RectF m;
         g.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &fmt, &m);
         if (m.Width <= area.Width + 0.5f || sz <= 7.5f) {
-            g.DrawString(text.c_str(), -1, &font, area, &fmt, &br);
+            float inkMid = glyphInkCenterY(fam, sz, bold, cjk ? L"余额今日" : L"0123456789%hd");
+            g.DrawString(text.c_str(), -1, &font, RectF(area.X, centerY - inkMid, std::max(1.f, area.Width), sz * 2.f), &fmt, &br);
             return;
         }
     }
@@ -501,7 +513,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
 static float measurePieceWidthF(Graphics &g, BarKind piece, const Settings &s, const AgyState &agy,
                                 const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo, float sc) {
     if (piece == BarKind::DeepSeek || piece == BarKind::MiMo) {
-        bool showIc = s.showBrandIcons && (piece == BarKind::DeepSeek ? s.dshShowIcon : s.mimoShowIcon);
+        bool showIc = s.showBrandIcons;
         float iconW = showIc ? (16.f + 6.f) * sc : 0.f;
         std::wstring v1, v2;
         if (piece == BarKind::DeepSeek) {
@@ -569,15 +581,6 @@ WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &a
     return {std::max(44, int(std::ceil(totalW))), h};
 }
 
-static float glyphInkCenterY(const FontFamily &fam, float sizePx, bool bold, const wchar_t *sample) {
-    GraphicsPath gp;
-    gp.AddString(sample, -1, &fam, bold ? FontStyleBold : FontStyleRegular, sizePx,
-                 PointF(0, 0), StringFormat::GenericTypographic());
-    RectF ink;
-    gp.GetBounds(&ink);
-    return (ink.Height > 0.5f) ? (ink.Y + ink.Height * 0.5f) : (sizePx * 0.55f);
-}
-
 static void drawInkAlignedText(Graphics &g, const std::wstring &text, float x, float centerY, float maxW,
                                const FontFamily &fam, float sizePx, Color c, bool bold, float inkMidY) {
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -623,7 +626,7 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
     float x = area.X;
 
     if (piece == BarKind::DeepSeek) {
-        if (s.showBrandIcons && s.dshShowIcon) {
+        if (s.showBrandIcons) {
             float gs = 16.f * sc;
             drawDeepSeekGlyph(g, RectF(x, area.Y + (area.Height - gs) * 0.5f, gs, gs), true, light);
             x += gs + 6.f * sc;
@@ -639,7 +642,7 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
     }
 
     if (piece == BarKind::MiMo) {
-        if (s.showBrandIcons && s.mimoShowIcon) {
+        if (s.showBrandIcons) {
             float gs = 16.f * sc;
             drawMiMoGlyph(g, RectF(x, area.Y + (area.Height - gs) * 0.5f, gs, gs), true, light);
             x += gs + 6.f * sc;

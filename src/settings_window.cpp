@@ -32,6 +32,9 @@ constexpr int IdAnimate = 318;
 constexpr int IdOrderUpBase = 320;    // 320..323
 constexpr int IdOrderDownBase = 325;  // 325..328
 constexpr int IdOrderReset = 330;
+constexpr int IdAppSubTabBase = 335;  // 335..337 (布局与排序 / 样式与配色 / 显示细节)
+constexpr int IdPreviewWarnSim = 339;
+constexpr int IdStylePillBase = 340;  // 340..346 (7 styles)
 
 // General IDs
 constexpr int IdDisplayMode = 401;
@@ -69,6 +72,7 @@ constexpr int IdNotifyCdx5hPresetBase = 540; // 540..543 (10, 20, 30, 50)
 constexpr int IdNotifyCdx7dPresetBase = 545; // 545..548 (5, 10, 20, 30)
 constexpr int IdNotifyQuietEnd = 550;
 constexpr int IdNotifyQuietAllowZero = 551;
+constexpr int IdNotifySubTabBase = 555; // 555..557 (预警阈值 / 重置与重置卡 / 勿扰模式)
 
 // Data Statistics (Page 3) IDs
 constexpr int IdStatsOverview = 649; // -1: 总览
@@ -164,7 +168,14 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
                              left, top, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (!window) throw std::runtime_error("Cannot create settings window");
 
-    editFont = CreateFontW(-px(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+    auto makeOpaqueChild = [](HWND ed) {
+        if (!ed) return;
+        LONG_PTR ex = GetWindowLongPtrW(ed, GWL_EXSTYLE);
+        SetWindowLongPtrW(ed, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(ed, 0, 255, LWA_ALPHA);
+    };
+
+    editFont = CreateFontW(-px(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     tokenEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -173,6 +184,7 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
                                 GetModuleHandleW(nullptr), nullptr);
     SendMessageW(tokenEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
     SendMessageW(tokenEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴 userToken（留空保留已保存凭证）"));
+    makeOpaqueChild(tokenEdit);
 
     mimoKeyEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                   WS_CHILD | ES_AUTOHSCROLL | ES_PASSWORD,
@@ -180,6 +192,7 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
                                   GetModuleHandleW(nullptr), nullptr);
     SendMessageW(mimoKeyEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
     SendMessageW(mimoKeyEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴 MiMo sk-... API Key（留空保留已保存凭证）"));
+    makeOpaqueChild(mimoKeyEdit);
 
     auto makeNumEdit = [&](int ctrlId, const wchar_t *defTxt) -> HWND {
         HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defTxt,
@@ -187,6 +200,7 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
                                   0, 0, 56, 24, window, reinterpret_cast<HMENU>(intptr_t(ctrlId)),
                                   GetModuleHandleW(nullptr), nullptr);
         SendMessageW(ed, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
+        makeOpaqueChild(ed);
         return ed;
     };
     agy5hThreshEdit = makeNumEdit(2005, L"20");
@@ -328,9 +342,9 @@ void SettingsWindow::syncTokenEditVisibility() {
 
     if (tokenEdit) {
         if (page == 6) {
-            int y = px(44 + 276) - scrollY;
+            int y = px(44 + 222) - scrollY;
             bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
-            if (inView) SetWindowPos(tokenEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW);
+            if (inView) SetWindowPos(tokenEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
             else ShowWindow(tokenEdit, SW_HIDE);
         } else {
             ShowWindow(tokenEdit, SW_HIDE);
@@ -338,9 +352,9 @@ void SettingsWindow::syncTokenEditVisibility() {
     }
     if (mimoKeyEdit) {
         if (page == 7) {
-            int y = px(44 + 222) - scrollY;
+            int y = px(44 + 168) - scrollY;
             bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
-            if (inView) SetWindowPos(mimoKeyEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW);
+            if (inView) SetWindowPos(mimoKeyEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
             else ShowWindow(mimoKeyEdit, SW_HIDE);
         } else {
             ShowWindow(mimoKeyEdit, SW_HIDE);
@@ -358,12 +372,13 @@ void SettingsWindow::syncTokenEditVisibility() {
             ShowWindow(ed, SW_HIDE);
         }
     };
-    syncBox(agy5hThreshEdit, page == 2 && draft.notifyAgyLow5h, agy5hThreshRect);
-    syncBox(agy7dThreshEdit, page == 2 && draft.notifyAgyLow7d, agy7dThreshRect);
-    syncBox(cdx5hThreshEdit, page == 2 && draft.notifyCdxLow5h, cdx5hThreshRect);
-    syncBox(cdx7dThreshEdit, page == 2 && draft.notifyCdxLow7d, cdx7dThreshRect);
-    syncBox(dshThreshEdit, page == 2 && draft.notifyDshLowBalance, dshThreshRect);
-    syncBox(mimoThreshEdit, page == 2 && draft.notifyMimoLowBalance, mimoThreshRect);
+    bool showThresh = (page == 2 && notifySubTab == 0);
+    syncBox(agy5hThreshEdit, showThresh && draft.notifyAgyLow5h, agy5hThreshRect);
+    syncBox(agy7dThreshEdit, showThresh && draft.notifyAgyLow7d, agy7dThreshRect);
+    syncBox(cdx5hThreshEdit, showThresh && draft.notifyCdxLow5h, cdx5hThreshRect);
+    syncBox(cdx7dThreshEdit, showThresh && draft.notifyCdxLow7d, cdx7dThreshRect);
+    syncBox(dshThreshEdit, showThresh && draft.notifyDshLowBalance, dshThreshRect);
+    syncBox(mimoThreshEdit, showThresh && draft.notifyMimoLowBalance, mimoThreshRect);
 }
 
 static void drawSwitch(Graphics &g, RectF r, bool on, Color accent, bool dark) {
@@ -517,11 +532,13 @@ void SettingsWindow::render() {
     };
 
     // =========================================================================
-    // PAGE 0: 外观 (Appearance)
+    // PAGE 0: 外观 (Appearance: Sticky Top Live Preview + 3 Sub-Tabs)
     // =========================================================================
     if (page == 0) {
+        // Pinned fixed top area (does NOT scroll with sub-tab content)
+        y = topBarH + pxf(8);
         float headerY = y;
-        pageHeader(L"外观", L"调整 Win11 任务栏四合一组件的显示样式、配色、缩放与毛玻璃透明度。");
+        pageHeader(L"外观", L"上方实时预览常驻固定，切换下方分组调参即刻可见效果。");
         // Theme dropdown top-right
         std::wstring themeLbl = draft.themeMode == "dark" ? L"深色模式" : (draft.themeMode == "light" ? L"浅色模式" : L"跟随系统");
         RectF tr(cx + cw - pxf(116), headerY + pxf(2), pxf(116), pxf(28));
@@ -529,125 +546,198 @@ void SettingsWindow::render() {
         drawUiText(g, themeLbl + L"  ▾", tr, pxf(12), pal.ink, false, true);
         addHit(IdTheme, tr, 2);
 
-        drawDropdownRow(IdCombo, L"任务栏组合形态", L"与悬浮卡「拆分 / 合并」按钮双向同步。",
-                        draft.merged ? L"合体一条（AGY | CDX | DSH | MiMo）" : L"拆分为独立条（可互换）");
-
-        // Taskbar Module Order (Merged Mode only) — placed directly below 任务栏组合形态
-        if (draft.merged) {
-            y += pxf(4);
-            drawUiText(g, L"任务栏模块排序（合并模式）", RectF(cx, y, cw - pxf(90), pxf(20)), pxf(12.5), pal.ink, true, false);
-            RectF resetOrdBtn(cx + cw - pxf(76), y - pxf(2), pxf(76), pxf(22));
-            drawPanel(g, resetOrdBtn, pxf(5), hoverId == IdOrderReset ? pal.active : pal.hover, pal.border);
-            drawUiText(g, L"恢复默认", resetOrdBtn, pxf(11), pal.secondary, false, true);
-            addHit(IdOrderReset, resetOrdBtn, 0);
-            y += pxf(26);
-
-            draft.sanitizeModuleOrder();
-            for (int i = 0; i < 4; ++i) {
-                const std::string &id = draft.moduleOrder[size_t(i)];
-                RectF row(cx, y, cw, pxf(36));
-                drawPanel(g, row, pxf(7), pal.card, pal.border);
-                drawUiText(g, std::to_wstring(i + 1), RectF(row.X + pxf(10), row.Y, pxf(16), row.Height), pxf(11.5), pal.muted, true, true);
-                RectF icR(row.X + pxf(30), row.Y + (row.Height - pxf(16)) * 0.5f, pxf(16), pxf(16));
-                std::wstring mName;
-                bool mEn = true;
-                if (id == "agy") { drawAgyGlyph(g, icR, draft.agyEnabled, !dark); mName = L"Antigravity"; mEn = draft.agyEnabled; }
-                else if (id == "cdx") { drawCodexGlyph(g, icR, draft.cdxEnabled, !dark); mName = L"Codex"; mEn = draft.cdxEnabled; }
-                else if (id == "dsh") { drawDeepSeekGlyph(g, icR, draft.dshEnabled, !dark); mName = L"DeepSeek"; mEn = draft.dshEnabled; }
-                else { drawMiMoGlyph(g, icR, draft.mimoEnabled, !dark); mName = L"Xiaomi MiMo"; mEn = draft.mimoEnabled; }
-
-                drawUiText(g, mName + (mEn ? L"" : L"（已关闭）"),
-                           RectF(icR.GetRight() + pxf(8), row.Y, row.Width - pxf(126), row.Height),
-                           pxf(12.5), mEn ? pal.ink : pal.muted, mEn, false);
-
-                RectF downBtn(row.GetRight() - pxf(34), row.Y + pxf(6), pxf(24), pxf(24));
-                RectF upBtn(downBtn.X - pxf(30), row.Y + pxf(6), pxf(24), pxf(24));
-                bool canUp = (i > 0), canDown = (i < 3);
-                drawPanel(g, upBtn, pxf(5), canUp && hoverId == IdOrderUpBase + i ? pal.active : pal.hover, pal.border);
-                drawUiText(g, L"↑", upBtn, pxf(12), canUp ? pal.ink : pal.muted, canUp, true);
-                if (canUp) addHit(IdOrderUpBase + i, upBtn, 0);
-                drawPanel(g, downBtn, pxf(5), canDown && hoverId == IdOrderDownBase + i ? pal.active : pal.hover, pal.border);
-                drawUiText(g, L"↓", downBtn, pxf(12), canDown ? pal.ink : pal.muted, canDown, true);
-                if (canDown) addHit(IdOrderDownBase + i, downBtn, 0);
-                y += pxf(42);
-            }
-            y += pxf(4);
-        }
-
-        drawDropdownRow(IdStyle, L"任务栏额度样式", L"共 7 种原生样式，同时作用于 AGY 与 CDX。", StyleNames[draft.styleIndex()]);
-        drawSliderRow(IdScaleSlider, L"任务栏显示大小", L"60% – 140% 缩放，过大时自动适配 Win11 任务栏高度。",
-                      (draft.scale - 0.6) / 0.8, std::to_wstring(int(std::lround(draft.scale * 100))) + L"%");
-        drawSliderRow(IdFlyoutScaleSlider, L"悬浮毛玻璃窗口大小", L"70% – 140% 等比缩放悬浮详情卡（文字、进度条与按钮同步缩放）。",
-                      (draft.flyoutScale - 0.7) / 0.7, std::to_wstring(int(std::lround(draft.flyoutScale * 100))) + L"%");
-
-        // 4 Color Pickers + Default
-        g.DrawLine(&divPen, cx, y, cx + cw, y);
-        y += pxf(10);
-        drawUiText(g, L"进度条独立配色", RectF(cx, y, cw * 0.5f, pxf(20)), pxf(13.5), pal.ink, false, false);
-        RectF rDef(cx + cw - pxf(78), y, pxf(78), pxf(24));
-        drawPanel(g, rDef, pxf(5), hoverId == IdColReset ? pal.active : pal.hover, pal.border);
-        drawUiText(g, L"默认颜色", rDef, pxf(11.5), pal.ink, false, true);
-        addHit(IdColReset, rDef, 0);
-        y += pxf(30);
-        struct CP { int id; const wchar_t *name; std::string hex; } cps[4] = {
-            {IdColAgy5h, L"AGY 5h", draft.agy5hColor}, {IdColAgy7d, L"AGY 7d", draft.agy7dColor},
-            {IdColCdx5h, L"CDX 5h", draft.cdx5hColor}, {IdColCdx7d, L"CDX 7d", draft.cdx7dColor}
-        };
-        float cpx = cx;
-        for (auto &cp : cps) {
-            RectF cr2(cpx, y, pxf(92), pxf(26));
-            drawPanel(g, cr2, pxf(6), hoverId == cp.id ? pal.active : pal.card, pal.border);
-            SolidBrush dot(parseColor(cp.hex, pal.accent));
-            g.FillEllipse(&dot, cr2.X + pxf(8), cr2.Y + pxf(7), pxf(12), pxf(12));
-            drawUiText(g, cp.name, RectF(cr2.X + pxf(25), cr2.Y, cr2.Width - pxf(29), cr2.Height), pxf(11.5), pal.ink, false, false);
-            addHit(cp.id, cr2, 0);
-            cpx += pxf(98);
-        }
-        y += pxf(38);
-
-        drawToggleRow(IdWarnColor, L"低额度 / 低余额联动预警变色", L"5h / 7d 百分比与 DS / MiMo 余额低于通知预警阈值时变琥珀黄，归零变警告红。", draft.warnColoring);
-        drawSliderRow(IdBgOpSlider, L"底色不透明度", L"适用于全部组件，0% 为全透明融入任务栏。",
-                      draft.backgroundOpacity / 100.0, std::to_wstring(draft.backgroundOpacity) + L"%");
-        drawSliderRow(IdFgOpSlider, L"内容不透明度", L"调节图形与数字透明度，最低 10%。",
-                      (draft.iconOpacity - 10) / 90.0, std::to_wstring(draft.iconOpacity) + L"%");
-
-        // Live 3-in-1 / Split Preview Box
-        RectF prevBox(cx, y, cw, pxf(68));
-        drawPanel(g, prevBox, pxf(10), dark ? Color(175, 16, 19, 26) : Color(220, 232, 238, 246), pal.border);
+        // Sticky Live Preview Dock
+        RectF dockBox(cx, y, cw, pxf(88));
+        drawPanel(g, dockBox, pxf(10), dark ? Color(185, 16, 19, 26) : Color(230, 232, 238, 246), pal.border);
         {
             AgyState mockA = makeMockAgyState();
             CodexState mockC = makeMockCodexState();
             DeepSeekState mockD;
             mockD.day = beijingDay(utcNow());
-            mockD.balances = {{"CNY", int64_t(13.66 * MoneyScale)}};
+            mockD.balances = {{"CNY", int64_t((previewWarnSim ? 3.20 : 13.66) * MoneyScale)}};
             mockD.costs = {{"CNY", 0}};
             mockD.balanceAt = mockD.costAt = utcNow();
             MiMoState mockM = makeMockMiMoState();
+            if (previewWarnSim) {
+                if (mockA.gemini5h) mockA.gemini5h->remaining = std::max(1.0, double(draft.notifyAgyLow5hThreshold) - 4.0);
+                if (mockA.gemini7d) mockA.gemini7d->remaining = 62.0;
+                if (mockC.hour) mockC.hour->remaining = 0.0;
+                if (mockC.week) mockC.week->remaining = std::max(1.0, double(draft.notifyCdxLow7dThreshold) - 2.0);
+                mockM.totalAvailable = 0;
+            }
             SlotAnim pAnim;
             if (animPreviewStart >= 0) pAnim.restartAll(animPreviewStart);
             int64_t nowMs = int64_t(GetTickCount64());
             auto ml = measureBarWidget(BarKind::Merged, draft, mockA, mockC, mockD, mockM, dpi, px(44));
             Surface ps(ml.width, ml.height);
             paintBarWidget(ps, BarKind::Merged, draft, mockA, mockC, mockD, mockM, pAnim, nowMs, dpi, false, true);
-            float drawW = std::min(float(ml.width), prevBox.Width - pxf(20));
+            RectF stageR(dockBox.X + pxf(10), dockBox.Y + pxf(6), dockBox.Width - pxf(20), pxf(48));
+            float drawW = std::min(float(ml.width), stageR.Width);
             float drawH = float(ml.height) * (drawW / float(ml.width));
-            g.DrawImage(ps.bitmap.get(), RectF(prevBox.X + (prevBox.Width - drawW) * 0.5f,
-                                               prevBox.Y + (prevBox.Height - drawH) * 0.5f, drawW, drawH));
+            if (drawH > stageR.Height) { drawW *= (stageR.Height / drawH); drawH = stageR.Height; }
+            g.DrawImage(ps.bitmap.get(), RectF(stageR.X + (stageR.Width - drawW) * 0.5f,
+                                               stageR.Y + (stageR.Height - drawH) * 0.5f, drawW, drawH));
         }
-        y += pxf(74);
-        drawUiText(g, L"预览使用模拟数据（AGY 86%/92% · CDX 100%/91% · DSH ¥13.66 · MiMo ¥100.50）",
-                   RectF(cx, y, cw - pxf(96), pxf(22)), pxf(11), pal.muted, false, false);
-        RectF animBtn(cx + cw - pxf(86), y - pxf(2), pxf(86), pxf(24));
-        drawPanel(g, animBtn, pxf(5), hoverId == IdPreviewAnim ? pal.active : pal.hover, pal.border);
-        drawUiText(g, L"预览动画", animBtn, pxf(11.5), pal.ink, false, true);
-        addHit(IdPreviewAnim, animBtn, 0);
-        y += pxf(32);
+        // Preview Dock Footer Bar
+        float footY = dockBox.GetBottom() - pxf(28);
+        g.DrawLine(&divPen, dockBox.X + pxf(10), footY, dockBox.GetRight() - pxf(10), footY);
+        drawUiText(g, previewWarnSim ? L"已开启低额度 / 归零预警模拟（对照通知阈值）" : L"模拟数据实时预览（常驻吸顶）",
+                   RectF(dockBox.X + pxf(12), footY + pxf(3), dockBox.Width - pxf(210), pxf(22)),
+                   pxf(10.8), previewWarnSim ? pal.warn : pal.muted, previewWarnSim, false);
 
-        drawToggleRow(IdShowIcons, L"显示官方品牌图标", L"在任务栏各段左侧显示 Antigravity、Codex、DeepSeek、MiMo 官方图标。", draft.showBrandIcons);
-        drawToggleRow(IdLetters, L"仪表中间显示 H 和 W", L"双仪表样式中显示 H（5 小时）与 W（每周）。", draft.letters);
-        drawToggleRow(IdShowRemaining, L"在图标上展示余量", L"关闭后保持完整纯色图形；按样式分别保存。", draft.pref().remaining);
-        drawToggleRow(IdShowPercent, L"显示百分号", L"关闭后仅显示数字，更省任务栏宽度；按样式分别保存。", draft.pref().percent);
-        drawToggleRow(IdAnimate, L"启动与额度重置动画", L"图形渐满与数字过渡动画。", draft.pref().animate);
+        RectF animBtn(dockBox.GetRight() - pxf(92), footY + pxf(4), pxf(82), pxf(20));
+        drawPanel(g, animBtn, pxf(5), hoverId == IdPreviewAnim ? pal.active : pal.hover, pal.border);
+        drawUiText(g, L"▶ 预览动画", animBtn, pxf(10.8), pal.ink, false, true);
+        addHit(IdPreviewAnim, animBtn, 0);
+
+        RectF warnSimBtn(animBtn.X - pxf(106), footY + pxf(4), pxf(100), pxf(20));
+        Color wsFill = previewWarnSim ? Color(dark ? 60 : 220, 245, 158, 11)
+                                      : (hoverId == IdPreviewWarnSim ? pal.active : pal.hover);
+        Color wsEdge = previewWarnSim ? Color(255, 251, 191, 36) : pal.border;
+        Color wsTxt = previewWarnSim ? (dark ? Color(255, 253, 224, 71) : Color(255, 255, 255, 255)) : pal.secondary;
+        drawPanel(g, warnSimBtn, pxf(5), wsFill, wsEdge);
+        drawUiText(g, L"模拟低额度预警", warnSimBtn, pxf(10.8), wsTxt, previewWarnSim, true);
+        addHit(IdPreviewWarnSim, warnSimBtn, 0);
+        y = dockBox.GetBottom() + pxf(10);
+
+        // 3 Sub-Tabs
+        static const wchar_t *kSubTabs[3] = {L"布局与排序", L"样式与配色", L"显示细节"};
+        float stGap = pxf(6);
+        float stW = (cw - stGap * 2.f) / 3.f;
+        for (int i = 0; i < 3; ++i) {
+            RectF sr(cx + float(i) * (stW + stGap), y, stW, pxf(28));
+            bool sel = (appearSubTab == i);
+            Color sf = sel ? Color(dark ? 65 : 225, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                           : (hoverId == IdAppSubTabBase + i ? pal.hover : pal.card);
+            Color st = sel ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+            drawPanel(g, sr, pxf(7), sf, sel ? pal.accent : pal.border);
+            drawUiText(g, kSubTabs[i], sr, pxf(12), st, sel, true);
+            addHit(IdAppSubTabBase + i, sr, 0);
+        }
+        y += pxf(36);
+
+        // Switch clip to scrollable sub-tab viewport below sticky dock
+        float bodyTop = y;
+        viewR = RectF(viewR.X, bodyTop, viewR.Width, std::max(1.f, float(H) - footH - bodyTop));
+        g.SetClip(viewR);
+        y = bodyTop + pxf(2) - float(scrollY);
+
+        if (appearSubTab == 0) {
+            // SUB-TAB 0: 布局与排序
+            drawDropdownRow(IdCombo, L"任务栏组合形态", L"与悬浮卡「拆分 / 合并」按钮双向同步。",
+                            draft.merged ? L"合并为一条" : L"拆分为独立条（可互换）");
+
+            if (draft.merged) {
+                RectF ordBox(cx, y + pxf(4), cw, pxf(88));
+                drawPanel(g, ordBox, pxf(9), pal.card, pal.border);
+                drawUiText(g, L"任务栏模块排序（点 ← → 实时重排上方预览）",
+                           RectF(ordBox.X + pxf(12), ordBox.Y + pxf(7), ordBox.Width - pxf(104), pxf(18)),
+                           pxf(11.5), pal.secondary, false, false);
+                RectF resetOrdBtn(ordBox.GetRight() - pxf(78), ordBox.Y + pxf(6), pxf(68), pxf(20));
+                drawPanel(g, resetOrdBtn, pxf(5), hoverId == IdOrderReset ? pal.active : pal.hover, pal.border);
+                drawUiText(g, L"恢复默认", resetOrdBtn, pxf(10.8), pal.secondary, false, true);
+                addHit(IdOrderReset, resetOrdBtn, 0);
+
+                draft.sanitizeModuleOrder();
+                float cGap = pxf(8);
+                float chipW = (ordBox.Width - pxf(24) - cGap * 3.f) / 4.f;
+                float chipY = ordBox.Y + pxf(31);
+                float chipH = pxf(48);
+                for (int i = 0; i < 4; ++i) {
+                    const std::string &id = draft.moduleOrder[size_t(i)];
+                    RectF cr3(ordBox.X + pxf(12) + float(i) * (chipW + cGap), chipY, chipW, chipH);
+                    drawPanel(g, cr3, pxf(7), dark ? Color(145, 22, 25, 33) : Color(235, 244, 247, 252), pal.border);
+
+                    RectF icR(cr3.X + pxf(8), cr3.Y + pxf(6), pxf(14), pxf(14));
+                    std::wstring shortName;
+                    bool mEn = true;
+                    if (id == "agy") { drawAgyGlyph(g, icR, draft.agyEnabled, !dark); shortName = L"AGY"; mEn = draft.agyEnabled; }
+                    else if (id == "cdx") { drawCodexGlyph(g, icR, draft.cdxEnabled, !dark); shortName = L"Codex"; mEn = draft.cdxEnabled; }
+                    else if (id == "dsh") { drawDeepSeekGlyph(g, icR, draft.dshEnabled, !dark); shortName = L"DeepSeek"; mEn = draft.dshEnabled; }
+                    else { drawMiMoGlyph(g, icR, draft.mimoEnabled, !dark); shortName = L"MiMo"; mEn = draft.mimoEnabled; }
+
+                    drawUiText(g, shortName, RectF(icR.GetRight() + pxf(6), cr3.Y + pxf(4), cr3.Width - pxf(32), pxf(18)),
+                               pxf(11.5), mEn ? pal.ink : pal.muted, mEn, false);
+
+                    float bw = (cr3.Width - pxf(20)) * 0.5f;
+                    RectF leftBtn(cr3.X + pxf(8), cr3.Y + pxf(24), bw, pxf(19));
+                    RectF rightBtn(leftBtn.GetRight() + pxf(4), cr3.Y + pxf(24), bw, pxf(19));
+                    bool canL = (i > 0), canR = (i < 3);
+                    drawPanel(g, leftBtn, pxf(4), canL && hoverId == IdOrderUpBase + i ? pal.active : pal.hover, pal.border);
+                    drawUiText(g, L"←", leftBtn, pxf(11), canL ? pal.ink : pal.muted, canL, true);
+                    if (canL) addHit(IdOrderUpBase + i, leftBtn, 0);
+                    drawPanel(g, rightBtn, pxf(4), canR && hoverId == IdOrderDownBase + i ? pal.active : pal.hover, pal.border);
+                    drawUiText(g, L"→", rightBtn, pxf(11), canR ? pal.ink : pal.muted, canR, true);
+                    if (canR) addHit(IdOrderDownBase + i, rightBtn, 0);
+                }
+                y = ordBox.GetBottom() + pxf(8);
+            }
+
+            drawSliderRow(IdScaleSlider, L"任务栏显示大小", L"60% – 140% 缩放，过大时自动适配 Win11 任务栏高度。",
+                          (draft.scale - 0.6) / 0.8, std::to_wstring(int(std::lround(draft.scale * 100))) + L"%");
+            drawSliderRow(IdFlyoutScaleSlider, L"悬浮毛玻璃窗口大小", L"70% – 140% 等比缩放悬浮详情卡（文字、进度条与按钮同步缩放）。",
+                          (draft.flyoutScale - 0.7) / 0.7, std::to_wstring(int(std::lround(draft.flyoutScale * 100))) + L"%");
+        } else if (appearSubTab == 1) {
+            // SUB-TAB 1: 样式与配色
+            y += pxf(6);
+            drawUiText(g, L"任务栏额度样式（点击胶囊即时对比 7 种样式）", RectF(cx, y, cw, pxf(18)), pxf(12.5), pal.ink, false, false);
+            y += pxf(24);
+            static const wchar_t *kShortStyle[7] = {L"双刻度", L"双仪表", L"细线", L"双徽标", L"纯数字", L"圆框数字", L"侧边数字"};
+            float spx = cx;
+            int curStyleIdx = draft.styleIndex();
+            for (int i = 0; i < 7; ++i) {
+                float pw = pxf(i >= 5 ? 68 : 56);
+                if (spx + pw > cx + cw + 1.f) { spx = cx; y += pxf(30); }
+                RectF sr(spx, y, pw, pxf(24));
+                bool sel = (i == curStyleIdx);
+                Color sf = sel ? Color(dark ? 65 : 225, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                               : (hoverId == IdStylePillBase + i ? pal.hover : pal.card);
+                Color st = sel ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+                drawPanel(g, sr, pxf(6), sf, sel ? pal.accent : pal.border);
+                drawUiText(g, kShortStyle[i], sr, pxf(11.2), st, sel, true);
+                addHit(IdStylePillBase + i, sr, 0);
+                spx += pw + pxf(6);
+            }
+            y += pxf(34);
+
+            // 4 Color Pickers + Default
+            g.DrawLine(&divPen, cx, y, cx + cw, y);
+            y += pxf(10);
+            drawUiText(g, L"进度条独立配色", RectF(cx, y, cw * 0.5f, pxf(20)), pxf(13), pal.ink, false, false);
+            RectF rDef(cx + cw - pxf(76), y - pxf(1), pxf(76), pxf(22));
+            drawPanel(g, rDef, pxf(5), hoverId == IdColReset ? pal.active : pal.hover, pal.border);
+            drawUiText(g, L"默认颜色", rDef, pxf(11), pal.ink, false, true);
+            addHit(IdColReset, rDef, 0);
+            y += pxf(26);
+            struct CP { int id; const wchar_t *name; std::string hex; } cps[4] = {
+                {IdColAgy5h, L"AGY 5h", draft.agy5hColor}, {IdColAgy7d, L"AGY 7d", draft.agy7dColor},
+                {IdColCdx5h, L"CDX 5h", draft.cdx5hColor}, {IdColCdx7d, L"CDX 7d", draft.cdx7dColor}
+            };
+            float cpx = cx;
+            for (auto &cp : cps) {
+                RectF cr2(cpx, y, pxf(92), pxf(26));
+                drawPanel(g, cr2, pxf(6), hoverId == cp.id ? pal.active : pal.card, pal.border);
+                SolidBrush dot(parseColor(cp.hex, pal.accent));
+                g.FillEllipse(&dot, cr2.X + pxf(8), cr2.Y + pxf(7), pxf(12), pxf(12));
+                drawUiText(g, cp.name, RectF(cr2.X + pxf(25), cr2.Y, cr2.Width - pxf(29), cr2.Height), pxf(11.5), pal.ink, false, false);
+                addHit(cp.id, cr2, 0);
+                cpx += pxf(98);
+            }
+            y += pxf(36);
+
+            drawToggleRow(IdWarnColor, L"低额度 / 低余额联动预警变色", L"5h / 7d 百分比与 DS / MiMo 余额低于通知预警阈值时变琥珀黄，归零变警告红。", draft.warnColoring);
+            drawSliderRow(IdBgOpSlider, L"底色不透明度", L"适用于全部组件，0% 为全透明融入任务栏。",
+                          draft.backgroundOpacity / 100.0, std::to_wstring(draft.backgroundOpacity) + L"%");
+            drawSliderRow(IdFgOpSlider, L"内容不透明度", L"调节图形与数字透明度，最低 10%。",
+                          (draft.iconOpacity - 10) / 90.0, std::to_wstring(draft.iconOpacity) + L"%");
+        } else {
+            // SUB-TAB 2: 显示细节
+            drawToggleRow(IdShowIcons, L"显示官方品牌图标", L"在任务栏各段左侧显示 Antigravity、Codex、DeepSeek、MiMo 官方图标。", draft.showBrandIcons);
+            drawToggleRow(IdLetters, L"仪表中间显示 H 和 W", L"双仪表样式中显示 H（5 小时）与 W（每周）。", draft.letters);
+            drawToggleRow(IdShowRemaining, L"在图标上展示余量", L"关闭后保持完整纯色图形；按样式分别保存。", draft.pref().remaining);
+            drawToggleRow(IdShowPercent, L"显示百分号", L"关闭后仅显示数字，更省任务栏宽度；按样式分别保存。", draft.pref().percent);
+            drawToggleRow(IdAnimate, L"启动与额度重置动画", L"图形渐满与数字过渡动画。", draft.pref().animate);
+        }
     }
 
     // =========================================================================
@@ -665,181 +755,258 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 2: 通知 (Notifications - EVERY notification type toggleable!)
+    // PAGE 2: 通知 (Sticky Master Toggle + 3 Sub-Tabs)
     // =========================================================================
     else if (page == 2) {
+        agy5hThreshRect = agy7dThreshRect = cdx5hThreshRect = cdx7dThreshRect = {};
+        dshThreshRect = mimoThreshRect = {};
+
+        // Pinned fixed top area (does NOT scroll)
+        y = topBarH + pxf(8);
         float hy = y;
-        pageHeader(L"通知", L"所有重置、低额度预警与重置卡提醒均严格按「单模型 · 单窗口」独立发送，绝不混写数据。");
+        pageHeader(L"通知", L"按「单模型 · 单窗口」独立提醒，自定义阈值同步联动任务栏数字变色。");
         RectF testBtn(cx + cw - pxf(104), hy + pxf(2), pxf(104), pxf(28));
         drawPanel(g, testBtn, pxf(6), hoverId == IdTestToast ? pal.active : pal.hover, pal.border);
         drawUiText(g, L"发送测试通知", testBtn, pxf(12), pal.ink, false, true);
         addHit(IdTestToast, testBtn, 0);
 
-        drawToggleRow(IdNotifyMaster, L"启用 Windows 11 系统通知", L"总开关；关闭后不再向 Win11 通知中心发送任何提醒。", draft.notifyEnabled);
+        // Master Windows 11 Notifications Card
+        RectF mCard(cx, y, cw, pxf(46));
+        drawPanel(g, mCard, pxf(9), pal.card, pal.border);
+        drawUiText(g, L"启用 Windows 11 系统通知", RectF(mCard.X + pxf(14), mCard.Y + pxf(6), mCard.Width - pxf(76), pxf(18)), pxf(13), pal.ink, true, false);
+        drawUiText(g, L"总开关；关闭后不再向 Win11 通知中心发送任何提醒。",
+                   RectF(mCard.X + pxf(14), mCard.Y + pxf(25), mCard.Width - pxf(76), pxf(15)), pxf(11), pal.muted, false, false);
+        RectF mSw(mCard.GetRight() - pxf(54), mCard.Y + (mCard.Height - pxf(22)) * 0.5f, pxf(42), pxf(22));
+        drawSwitch(g, mSw, draft.notifyEnabled, pal.accent, dark);
+        addHit(IdNotifyMaster, mSw, 1);
+        y = mCard.GetBottom() + pxf(10);
 
-        // Unified 4-Platform Custom Low-Quota & Low-Balance Warnings — directly below master toggle
-        agy5hThreshRect = agy7dThreshRect = cdx5hThreshRect = cdx7dThreshRect = {};
-        dshThreshRect = mimoThreshRect = {};
-        y += pxf(4);
-        drawUiText(g, L"低额度 / 低余额自定义预警（同步联动任务栏数字变色）", RectF(cx, y, cw, pxf(18)), pxf(12), pal.secondary, true, false);
-        y += pxf(24);
+        // 3 Sub-Tabs
+        static const wchar_t *kNSubTabs[3] = {L"预警阈值", L"重置与重置卡", L"勿扰模式"};
+        float stGap = pxf(6);
+        float stW = (cw - stGap * 2.f) / 3.f;
+        for (int i = 0; i < 3; ++i) {
+            RectF sr(cx + float(i) * (stW + stGap), y, stW, pxf(28));
+            bool sel = (notifySubTab == i);
+            Color sf = sel ? Color(dark ? 65 : 225, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                           : (hoverId == IdNotifySubTabBase + i ? pal.hover : pal.card);
+            Color st = sel ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+            drawPanel(g, sr, pxf(7), sf, sel ? pal.accent : pal.border);
+            drawUiText(g, kNSubTabs[i], sr, pxf(12), st, sel, true);
+            addHit(IdNotifySubTabBase + i, sr, 0);
+        }
+        y += pxf(36);
 
-        auto drawPctThreshRow = [&](int toggleId, bool enabled, const std::wstring &lbl, int curPct,
-                                    int presetBaseId, const int presets[4], Color accentCol, RECT &outEditRect) {
-            RectF box(cx, y, cw, pxf(36));
-            drawPanel(g, box, pxf(7), pal.card, pal.border);
-            RectF sw(box.X + pxf(10), box.Y + (box.Height - pxf(18)) * 0.5f, pxf(34), pxf(18));
-            drawSwitch(g, sw, enabled, accentCol, dark);
-            addHit(toggleId, RectF(box.X, box.Y, pxf(142), box.Height), 1);
-            drawUiText(g, lbl, RectF(sw.GetRight() + pxf(8), box.Y, pxf(96), box.Height),
-                       pxf(11.5), enabled ? pal.ink : pal.muted, enabled, false);
+        // Switch clip to scrollable body below sticky top
+        float bodyTop = y;
+        viewR = RectF(viewR.X, bodyTop, viewR.Width, std::max(1.f, float(H) - footH - bodyTop));
+        g.SetClip(viewR);
+        y = bodyTop + pxf(2) - float(scrollY);
 
-            if (enabled) {
-                float ex = box.X + pxf(150), ey = box.Y + pxf(6), ew = pxf(52), eh = pxf(24);
-                outEditRect = {LONG(ex), LONG(ey), LONG(ex + ew), LONG(ey + eh)};
-                drawUiText(g, L"%", RectF(ex + ew + pxf(4), box.Y, pxf(16), box.Height), pxf(12), pal.secondary, true, false);
+        if (notifySubTab == 0) {
+            // SUB-TAB 0: 预警阈值 (4 platforms fit cleanly on 1 screen)
+            auto drawPctThreshRow = [&](int toggleId, bool enabled, const std::wstring &lbl, int curPct,
+                                        int presetBaseId, const int presets[4], Color accentCol, RECT &outEditRect) {
+                RectF box(cx, y, cw, pxf(32));
+                drawPanel(g, box, pxf(7), pal.card, pal.border);
+                RectF sw(box.X + pxf(10), box.Y + (box.Height - pxf(16)) * 0.5f, pxf(30), pxf(16));
+                drawSwitch(g, sw, enabled, accentCol, dark);
+                addHit(toggleId, RectF(box.X, box.Y, pxf(142), box.Height), 1);
+                drawUiText(g, lbl, RectF(sw.GetRight() + pxf(8), box.Y, pxf(96), box.Height),
+                           pxf(11.5), enabled ? pal.ink : pal.muted, enabled, false);
 
-                float pw = pxf(40), pGap = pxf(5);
-                float pxRight = box.GetRight() - pxf(10);
-                for (int i = 3; i >= 0; --i) {
-                    RectF pr(pxRight - pw, box.Y + pxf(6), pw, pxf(24));
-                    bool active = (curPct == presets[i]);
-                    Color pf = active ? Color(dark ? 65 : 220, accentCol.GetR(), accentCol.GetG(), accentCol.GetB())
-                                      : (hoverId == presetBaseId + i ? pal.active : pal.hover);
-                    Color pe = active ? accentCol : pal.border;
-                    Color pt = active ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
-                    drawPanel(g, pr, pxf(5), pf, pe);
-                    drawUiText(g, std::to_wstring(presets[i]) + L"%", pr, pxf(11), pt, active, true);
-                    addHit(presetBaseId + i, pr, 0);
-                    pxRight = pr.X - pGap;
+                if (enabled) {
+                    float ex = box.X + pxf(148), ey = box.Y + pxf(4), ew = pxf(50), eh = pxf(24);
+                    outEditRect = {LONG(ex), LONG(ey), LONG(ex + ew), LONG(ey + eh)};
+                    drawUiText(g, L"%", RectF(ex + ew + pxf(4), box.Y, pxf(16), box.Height), pxf(12), pal.secondary, true, false);
+
+                    float pw = pxf(40), pGap = pxf(5);
+                    float pxRight = box.GetRight() - pxf(10);
+                    for (int i = 3; i >= 0; --i) {
+                        RectF pr(pxRight - pw, box.Y + pxf(4), pw, pxf(24));
+                        bool active = (curPct == presets[i]);
+                        Color pf = active ? Color(dark ? 65 : 220, accentCol.GetR(), accentCol.GetG(), accentCol.GetB())
+                                          : (hoverId == presetBaseId + i ? pal.active : pal.hover);
+                        Color pe = active ? accentCol : pal.border;
+                        Color pt = active ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+                        drawPanel(g, pr, pxf(5), pf, pe);
+                        drawUiText(g, std::to_wstring(presets[i]) + L"%", pr, pxf(11), pt, active, true);
+                        addHit(presetBaseId + i, pr, 0);
+                        pxRight = pr.X - pGap;
+                    }
                 }
-            }
-            y += pxf(42);
-        };
-
-        auto drawMoneyThreshRow = [&](int toggleId, bool enabled, const std::wstring &lbl, double curVal,
-                                      int presetBaseId, Color accentCol, RECT &outEditRect) {
-            RectF box(cx, y, cw, pxf(36));
-            drawPanel(g, box, pxf(7), pal.card, pal.border);
-            RectF sw(box.X + pxf(10), box.Y + (box.Height - pxf(18)) * 0.5f, pxf(34), pxf(18));
-            drawSwitch(g, sw, enabled, accentCol, dark);
-            addHit(toggleId, RectF(box.X, box.Y, pxf(142), box.Height), 1);
-            drawUiText(g, lbl, RectF(sw.GetRight() + pxf(8), box.Y, pxf(96), box.Height),
-                       pxf(11.5), enabled ? pal.ink : pal.muted, enabled, false);
-
-            if (enabled) {
-                drawUiText(g, L"¥", RectF(box.X + pxf(136), box.Y, pxf(14), box.Height), pxf(12), pal.secondary, true, false);
-                float ex = box.X + pxf(150), ey = box.Y + pxf(6), ew = pxf(58), eh = pxf(24);
-                outEditRect = {LONG(ex), LONG(ey), LONG(ex + ew), LONG(ey + eh)};
-
-                static const double presets[4] = {5.0, 10.0, 20.0, 50.0};
-                static const wchar_t *pLbls[4] = {L"¥5", L"¥10", L"¥20", L"¥50"};
-                float pw = pxf(40), pGap = pxf(5);
-                float pxRight = box.GetRight() - pxf(10);
-                for (int i = 3; i >= 0; --i) {
-                    RectF pr(pxRight - pw, box.Y + pxf(6), pw, pxf(24));
-                    bool active = std::abs(curVal - presets[i]) < 0.01;
-                    Color pf = active ? Color(dark ? 65 : 220, accentCol.GetR(), accentCol.GetG(), accentCol.GetB())
-                                      : (hoverId == presetBaseId + i ? pal.active : pal.hover);
-                    Color pe = active ? accentCol : pal.border;
-                    Color pt = active ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
-                    drawPanel(g, pr, pxf(5), pf, pe);
-                    drawUiText(g, pLbls[i], pr, pxf(11), pt, active, true);
-                    addHit(presetBaseId + i, pr, 0);
-                    pxRight = pr.X - pGap;
-                }
-            }
-            y += pxf(42);
-        };
-
-        auto drawPlatHeader = [&](BarKind k, const std::wstring &title, const std::wstring &rightHint) {
-            RectF ic(cx, y + pxf(2), pxf(15), pxf(15));
-            if (k == BarKind::Agy) drawAgyGlyph(g, ic, true, !dark);
-            else if (k == BarKind::Codex) drawCodexGlyph(g, ic, true, !dark);
-            else if (k == BarKind::DeepSeek) drawDeepSeekGlyph(g, ic, true, !dark);
-            else drawMiMoGlyph(g, ic, true, !dark);
-            drawUiText(g, title, RectF(ic.GetRight() + pxf(7), y, cw * 0.6f, pxf(19)), pxf(12), pal.ink, true, false);
-            if (!rightHint.empty()) {
-                drawUiText(g, rightHint, RectF(cx + cw * 0.55f, y, cw * 0.45f, pxf(19)), pxf(11), pal.muted, false, false, true);
-            }
-            y += pxf(23);
-        };
-
-        static const int kPresets5h[4] = {10, 20, 30, 50};
-        static const int kPresets7d[4] = {5, 10, 20, 30};
-        Color agyCol = dark ? Color(255, 96, 165, 250) : Color(255, 37, 99, 235);
-        Color cdxCol = dark ? Color(255, 52, 211, 153) : Color(255, 5, 150, 105);
-        Color dshCol = dark ? Color(255, 99, 102, 241) : Color(255, 79, 70, 229);
-        Color mimoCol = dark ? Color(255, 255, 105, 0) : Color(255, 234, 88, 12);
-
-        drawPlatHeader(BarKind::Agy, L"Antigravity 低额度提醒", L"含 Gemini / Claude");
-        drawPctThreshRow(IdNotifyAgy5h, draft.notifyAgyLow5h, L"5h 窗口 ≤", draft.notifyAgyLow5hThreshold,
-                         IdNotifyAgy5hPresetBase, kPresets5h, agyCol, agy5hThreshRect);
-        drawPctThreshRow(IdNotifyAgy7d, draft.notifyAgyLow7d, L"7d 周额度 ≤", draft.notifyAgyLow7dThreshold,
-                         IdNotifyAgy7dPresetBase, kPresets7d, agyCol, agy7dThreshRect);
-
-        drawPlatHeader(BarKind::Codex, L"Codex 低额度提醒", L"");
-        drawPctThreshRow(IdNotifyCdx5h, draft.notifyCdxLow5h, L"5h 窗口 ≤", draft.notifyCdxLow5hThreshold,
-                         IdNotifyCdx5hPresetBase, kPresets5h, cdxCol, cdx5hThreshRect);
-        drawPctThreshRow(IdNotifyCdx7d, draft.notifyCdxLow7d, L"7d 周额度 ≤", draft.notifyCdxLow7dThreshold,
-                         IdNotifyCdx7dPresetBase, kPresets7d, cdxCol, cdx7dThreshRect);
-
-        drawPlatHeader(BarKind::DeepSeek, L"DeepSeek 余额预警", L"");
-        drawMoneyThreshRow(IdNotifyDshLow, draft.notifyDshLowBalance, L"余额 ≤", draft.notifyDshLowThreshold,
-                           IdNotifyDshPresetBase, dshCol, dshThreshRect);
-
-        drawPlatHeader(BarKind::MiMo, L"Xiaomi MiMo 余额预警", L"");
-        drawMoneyThreshRow(IdNotifyMimoLow, draft.notifyMimoLowBalance, L"余额 ≤", draft.notifyMimoLowThreshold,
-                           IdNotifyMimoPresetBase, mimoCol, mimoThreshRect);
-
-        y += pxf(4);
-        drawToggleRow(IdNotifyGemReset, L"Gemini 5h / 7d 到期重置提醒", L"Gemini 5 小时与每周额度分别独立发送重置通知。", draft.notifyGeminiReset);
-        drawToggleRow(IdNotifyClaReset, L"Claude 5h / 7d 到期重置提醒", L"Claude 5 小时与每周额度分别独立发送重置通知。", draft.notifyClaudeReset);
-        drawToggleRow(IdNotifyCdxReset, L"Codex 5h / 7d 到期重置提醒", L"Codex 5 小时与每周额度分别独立发送重置通知。", draft.notifyCodexReset);
-        drawToggleRow(IdNotifyOnlyUsed, L"仅曾消耗过才发重置提醒", L"满额空转周期不弹窗打扰；切号时自动静默重建基线。", draft.notifyOnlyIfUsed);
-        drawToggleRow(IdNotifyCardAdd, L"Codex 重置卡新增提醒", L"实时监测可用张数，发现新增时立即弹出 +N 张提醒。", draft.notifyCardAdded);
-        drawToggleRow(IdNotifyCardTmr, L"Codex 重置卡明天到期提醒", L"按本地自然日历差 1 天判定，无需精确到 24 小时。", draft.notifyCardTomorrow);
-        drawToggleRow(IdNotifyCard1h, L"Codex 重置卡 1 小时内过期紧急提醒", L"距离最近到期时间不足 60 分钟时发最终提醒。", draft.notifyCardOneHour);
-
-        // Do Not Disturb (勿扰模式)
-        y += pxf(6);
-        g.DrawLine(&divPen, cx, y, cx + cw, y);
-        y += pxf(10);
-        drawUiText(g, L"勿扰模式", RectF(cx, y, cw, pxf(18)), pxf(12), pal.secondary, true, false);
-        y += pxf(24);
-
-        drawToggleRow(IdNotifyMuteFs, L"全屏应用时暂停通知",
-                      L"检测到全屏游戏、视频或演示窗口时自动静默，不弹出打扰。", draft.notifyMuteFullscreen);
-        drawToggleRow(IdNotifyQuiet, L"夜间勿扰时段",
-                      L"在指定整点时间段内静默通知，支持跨午夜时段（如 23:00 至 08:00）。", draft.notifyQuietEnabled);
-        if (draft.notifyQuietEnabled) {
-            auto fmtHr = [](int h) -> std::wstring {
-                wchar_t b[16]{};
-                swprintf_s(b, L"%02d:00", std::clamp(h, 0, 23));
-                return b;
+                y += pxf(36);
             };
-            RectF qBox(cx, y, cw, pxf(40));
-            drawPanel(g, qBox, pxf(7), pal.card, pal.border);
-            drawUiText(g, L"静音时段", RectF(qBox.X + pxf(12), qBox.Y, pxf(56), qBox.Height), pxf(11.5), pal.secondary, false, false);
-            RectF stBtn(qBox.X + pxf(70), qBox.Y + pxf(7), pxf(64), pxf(26));
-            drawPanel(g, stBtn, pxf(5), hoverId == IdNotifyQuietStart ? pal.active : pal.hover, pal.border);
-            drawUiText(g, fmtHr(draft.notifyQuietStartHour) + L" ▾", stBtn, pxf(11.5), pal.ink, false, true);
-            addHit(IdNotifyQuietStart, stBtn, 2);
 
-            drawUiText(g, L"至", RectF(stBtn.GetRight() + pxf(6), qBox.Y, pxf(18), qBox.Height), pxf(11.5), pal.muted, false, true);
-            RectF edBtn(stBtn.GetRight() + pxf(26), qBox.Y + pxf(7), pxf(64), pxf(26));
-            drawPanel(g, edBtn, pxf(5), hoverId == IdNotifyQuietEnd ? pal.active : pal.hover, pal.border);
-            drawUiText(g, fmtHr(draft.notifyQuietEndHour) + L" ▾", edBtn, pxf(11.5), pal.ink, false, true);
-            addHit(IdNotifyQuietEnd, edBtn, 2);
+            auto drawMoneyThreshRow = [&](int toggleId, bool enabled, const std::wstring &lbl, double curVal,
+                                          int presetBaseId, Color accentCol, RECT &outEditRect) {
+                RectF box(cx, y, cw, pxf(32));
+                drawPanel(g, box, pxf(7), pal.card, pal.border);
+                RectF sw(box.X + pxf(10), box.Y + (box.Height - pxf(16)) * 0.5f, pxf(30), pxf(16));
+                drawSwitch(g, sw, enabled, accentCol, dark);
+                addHit(toggleId, RectF(box.X, box.Y, pxf(142), box.Height), 1);
+                drawUiText(g, lbl, RectF(sw.GetRight() + pxf(8), box.Y, pxf(96), box.Height),
+                           pxf(11.5), enabled ? pal.ink : pal.muted, enabled, false);
 
-            // Right side: urgent ¥0.00 bypass toggle
-            RectF zSw(qBox.GetRight() - pxf(44), qBox.Y + (qBox.Height - pxf(18)) * 0.5f, pxf(34), pxf(18));
-            drawSwitch(g, zSw, draft.notifyQuietAllowZero, pal.accent, dark);
-            drawUiText(g, L"余额归零（¥0.00）仍提醒",
-                       RectF(edBtn.GetRight() + pxf(10), qBox.Y, zSw.X - edBtn.GetRight() - pxf(18), qBox.Height),
-                       pxf(11.2), pal.secondary, false, false, true);
-            addHit(IdNotifyQuietAllowZero, RectF(edBtn.GetRight() + pxf(10), qBox.Y, qBox.GetRight() - edBtn.GetRight() - pxf(10), qBox.Height), 1);
-            y += pxf(48);
+                if (enabled) {
+                    drawUiText(g, L"¥", RectF(box.X + pxf(134), box.Y, pxf(14), box.Height), pxf(12), pal.secondary, true, false);
+                    float ex = box.X + pxf(148), ey = box.Y + pxf(4), ew = pxf(56), eh = pxf(24);
+                    outEditRect = {LONG(ex), LONG(ey), LONG(ex + ew), LONG(ey + eh)};
+
+                    static const double presets[4] = {5.0, 10.0, 20.0, 50.0};
+                    static const wchar_t *pLbls[4] = {L"¥5", L"¥10", L"¥20", L"¥50"};
+                    float pw = pxf(40), pGap = pxf(5);
+                    float pxRight = box.GetRight() - pxf(10);
+                    for (int i = 3; i >= 0; --i) {
+                        RectF pr(pxRight - pw, box.Y + pxf(4), pw, pxf(24));
+                        bool active = std::abs(curVal - presets[i]) < 0.01;
+                        Color pf = active ? Color(dark ? 65 : 220, accentCol.GetR(), accentCol.GetG(), accentCol.GetB())
+                                          : (hoverId == presetBaseId + i ? pal.active : pal.hover);
+                        Color pe = active ? accentCol : pal.border;
+                        Color pt = active ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
+                        drawPanel(g, pr, pxf(5), pf, pe);
+                        drawUiText(g, pLbls[i], pr, pxf(11), pt, active, true);
+                        addHit(presetBaseId + i, pr, 0);
+                        pxRight = pr.X - pGap;
+                    }
+                }
+                y += pxf(36);
+            };
+
+            auto drawPlatHeader = [&](BarKind k, const std::wstring &title, const std::wstring &rightHint) {
+                RectF ic(cx, y + pxf(2), pxf(14), pxf(14));
+                if (k == BarKind::Agy) drawAgyGlyph(g, ic, true, !dark);
+                else if (k == BarKind::Codex) drawCodexGlyph(g, ic, true, !dark);
+                else if (k == BarKind::DeepSeek) drawDeepSeekGlyph(g, ic, true, !dark);
+                else drawMiMoGlyph(g, ic, true, !dark);
+                drawUiText(g, title, RectF(ic.GetRight() + pxf(7), y, cw * 0.6f, pxf(18)), pxf(11.8), pal.ink, true, false);
+                if (!rightHint.empty()) {
+                    drawUiText(g, rightHint, RectF(cx + cw * 0.55f, y, cw * 0.45f, pxf(18)), pxf(10.8), pal.muted, false, false, true);
+                }
+                y += pxf(21);
+            };
+
+            static const int kPresets5h[4] = {10, 20, 30, 50};
+            static const int kPresets7d[4] = {5, 10, 20, 30};
+            Color agyCol = dark ? Color(255, 96, 165, 250) : Color(255, 37, 99, 235);
+            Color cdxCol = dark ? Color(255, 52, 211, 153) : Color(255, 5, 150, 105);
+            Color dshCol = dark ? Color(255, 99, 102, 241) : Color(255, 79, 70, 229);
+            Color mimoCol = dark ? Color(255, 255, 105, 0) : Color(255, 234, 88, 12);
+
+            drawPlatHeader(BarKind::Agy, L"Antigravity 低额度提醒", L"含 Gemini / Claude");
+            drawPctThreshRow(IdNotifyAgy5h, draft.notifyAgyLow5h, L"5h 窗口 ≤", draft.notifyAgyLow5hThreshold,
+                             IdNotifyAgy5hPresetBase, kPresets5h, agyCol, agy5hThreshRect);
+            drawPctThreshRow(IdNotifyAgy7d, draft.notifyAgyLow7d, L"7d 周额度 ≤", draft.notifyAgyLow7dThreshold,
+                             IdNotifyAgy7dPresetBase, kPresets7d, agyCol, agy7dThreshRect);
+
+            y += pxf(3);
+            drawPlatHeader(BarKind::Codex, L"Codex 低额度提醒", L"");
+            drawPctThreshRow(IdNotifyCdx5h, draft.notifyCdxLow5h, L"5h 窗口 ≤", draft.notifyCdxLow5hThreshold,
+                             IdNotifyCdx5hPresetBase, kPresets5h, cdxCol, cdx5hThreshRect);
+            drawPctThreshRow(IdNotifyCdx7d, draft.notifyCdxLow7d, L"7d 周额度 ≤", draft.notifyCdxLow7dThreshold,
+                             IdNotifyCdx7dPresetBase, kPresets7d, cdxCol, cdx7dThreshRect);
+
+            y += pxf(3);
+            drawPlatHeader(BarKind::DeepSeek, L"DeepSeek 余额预警", L"");
+            drawMoneyThreshRow(IdNotifyDshLow, draft.notifyDshLowBalance, L"余额 ≤", draft.notifyDshLowThreshold,
+                               IdNotifyDshPresetBase, dshCol, dshThreshRect);
+
+            y += pxf(3);
+            drawPlatHeader(BarKind::MiMo, L"Xiaomi MiMo 余额预警", L"");
+            drawMoneyThreshRow(IdNotifyMimoLow, draft.notifyMimoLowBalance, L"余额 ≤", draft.notifyMimoLowThreshold,
+                               IdNotifyMimoPresetBase, mimoCol, mimoThreshRect);
+        } else if (notifySubTab == 1) {
+            // SUB-TAB 1: 重置与重置卡 (2 compact check-chip cards replacing 7 verbose rows)
+            auto drawCheckChip = [&](int id, RectF r, bool on, const std::wstring &title, const std::wstring &sub) {
+                Color bg = on ? Color(dark ? 44 : 28, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                              : (hoverId == id ? pal.hover : (dark ? Color(145, 22, 25, 33) : Color(235, 244, 247, 252)));
+                Color bd = on ? Color(dark ? 150 : 185, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB()) : pal.border;
+                drawPanel(g, r, pxf(8), bg, bd);
+
+                RectF chk(r.X + pxf(10), r.Y + (r.Height - pxf(16)) * 0.5f, pxf(16), pxf(16));
+                if (on) {
+                    fillRound(g, chk, pxf(4), pal.accent);
+                    drawUiText(g, L"✓", chk, pxf(11), dark ? Color(255, 10, 18, 30) : Color(255, 255, 255, 255), true, true);
+                } else {
+                    drawPanel(g, chk, pxf(4), Color(0, 0, 0, 0), pal.muted);
+                }
+                drawUiText(g, title, RectF(chk.GetRight() + pxf(8), r.Y + pxf(7), r.GetRight() - chk.GetRight() - pxf(14), pxf(17)),
+                           pxf(12.2), on ? pal.ink : pal.secondary, on, false);
+                drawUiText(g, sub, RectF(chk.GetRight() + pxf(8), r.Y + pxf(25), r.GetRight() - chk.GetRight() - pxf(14), pxf(14)),
+                           pxf(10.2), pal.muted, false, false);
+                addHit(id, r, 1);
+            };
+
+            // Card 1: Quota Reset Alerts
+            y += pxf(4);
+            RectF c1(cx, y, cw, pxf(144));
+            drawPanel(g, c1, pxf(10), pal.card, pal.border);
+            drawUiText(g, L"额度到期重置提醒（5h / 7d）", RectF(c1.X + pxf(14), c1.Y + pxf(10), c1.Width * 0.6f, pxf(19)), pxf(13), pal.ink, true, false);
+            drawUiText(g, L"勾选需要接收重置通知的模型", RectF(c1.X + c1.Width * 0.5f, c1.Y + pxf(11), c1.Width * 0.5f - pxf(14), pxf(17)), pxf(11), pal.muted, false, false, true);
+
+            float chGap = pxf(8);
+            float chW = (c1.Width - pxf(28) - chGap * 2.f) / 3.f;
+            float chY = c1.Y + pxf(37);
+            float chH = pxf(46);
+            drawCheckChip(IdNotifyGemReset, RectF(c1.X + pxf(14), chY, chW, chH), draft.notifyGeminiReset, L"Gemini", L"5h / 7d 独立提醒");
+            drawCheckChip(IdNotifyClaReset, RectF(c1.X + pxf(14) + chW + chGap, chY, chW, chH), draft.notifyClaudeReset, L"Claude", L"5h / 7d 独立提醒");
+            drawCheckChip(IdNotifyCdxReset, RectF(c1.X + pxf(14) + (chW + chGap) * 2.f, chY, chW, chH), draft.notifyCodexReset, L"Codex", L"5h / 7d 独立提醒");
+
+            float optY = c1.Y + pxf(94);
+            g.DrawLine(&divPen, c1.X + pxf(14), optY, c1.GetRight() - pxf(14), optY);
+            drawUiText(g, L"仅曾消耗过才发重置提醒", RectF(c1.X + pxf(14), optY + pxf(8), c1.Width - pxf(76), pxf(17)), pxf(12.2), pal.ink, false, false);
+            drawUiText(g, L"满额空转周期不弹窗打扰；切号时自动静默重建基线。",
+                       RectF(c1.X + pxf(14), optY + pxf(26), c1.Width - pxf(76), pxf(15)), pxf(10.8), pal.muted, false, false);
+            RectF oSw(c1.GetRight() - pxf(54), optY + pxf(14), pxf(40), pxf(20));
+            drawSwitch(g, oSw, draft.notifyOnlyIfUsed, pal.accent, dark);
+            addHit(IdNotifyOnlyUsed, oSw, 1);
+            y = c1.GetBottom() + pxf(12);
+
+            // Card 2: Codex Reset Cards
+            RectF c2(cx, y, cw, pxf(96));
+            drawPanel(g, c2, pxf(10), pal.card, pal.border);
+            drawUiText(g, L"Codex 重置卡提醒", RectF(c2.X + pxf(14), c2.Y + pxf(10), c2.Width * 0.5f, pxf(19)), pxf(13), pal.ink, true, false);
+            drawUiText(g, L"实时监测新增张数与到期时间", RectF(c2.X + c2.Width * 0.5f, c2.Y + pxf(11), c2.Width * 0.5f - pxf(14), pxf(17)), pxf(11), pal.muted, false, false, true);
+
+            float ch2Y = c2.Y + pxf(37);
+            drawCheckChip(IdNotifyCardAdd, RectF(c2.X + pxf(14), ch2Y, chW, chH), draft.notifyCardAdded, L"新增到账", L"收到 +N 张立即提醒");
+            drawCheckChip(IdNotifyCardTmr, RectF(c2.X + pxf(14) + chW + chGap, ch2Y, chW, chH), draft.notifyCardTomorrow, L"明天到期", L"自然日提前 1 天");
+            drawCheckChip(IdNotifyCard1h, RectF(c2.X + pxf(14) + (chW + chGap) * 2.f, ch2Y, chW, chH), draft.notifyCardOneHour, L"1 小时内过期", L"最后 60 分钟提醒");
+            y = c2.GetBottom() + pxf(10);
+        } else {
+            // SUB-TAB 2: 勿扰模式
+            drawToggleRow(IdNotifyMuteFs, L"全屏应用时暂停通知",
+                          L"检测到全屏游戏、视频或演示窗口时自动静默，不弹出打扰。", draft.notifyMuteFullscreen);
+            drawToggleRow(IdNotifyQuiet, L"夜间勿扰时段",
+                          L"在指定整点时间段内静默通知，支持跨午夜时段（如 23:00 至 08:00）。", draft.notifyQuietEnabled);
+            if (draft.notifyQuietEnabled) {
+                auto fmtHr = [](int h) -> std::wstring {
+                    wchar_t b[16]{};
+                    swprintf_s(b, L"%02d:00", std::clamp(h, 0, 23));
+                    return b;
+                };
+                RectF qBox(cx, y, cw, pxf(40));
+                drawPanel(g, qBox, pxf(7), pal.card, pal.border);
+                drawUiText(g, L"静音时段", RectF(qBox.X + pxf(12), qBox.Y, pxf(56), qBox.Height), pxf(11.5), pal.secondary, false, false);
+                RectF stBtn(qBox.X + pxf(70), qBox.Y + pxf(7), pxf(64), pxf(26));
+                drawPanel(g, stBtn, pxf(5), hoverId == IdNotifyQuietStart ? pal.active : pal.hover, pal.border);
+                drawUiText(g, fmtHr(draft.notifyQuietStartHour) + L" ▾", stBtn, pxf(11.5), pal.ink, false, true);
+                addHit(IdNotifyQuietStart, stBtn, 2);
+
+                drawUiText(g, L"至", RectF(stBtn.GetRight() + pxf(6), qBox.Y, pxf(18), qBox.Height), pxf(11.5), pal.muted, false, true);
+                RectF edBtn(stBtn.GetRight() + pxf(26), qBox.Y + pxf(7), pxf(64), pxf(26));
+                drawPanel(g, edBtn, pxf(5), hoverId == IdNotifyQuietEnd ? pal.active : pal.hover, pal.border);
+                drawUiText(g, fmtHr(draft.notifyQuietEndHour) + L" ▾", edBtn, pxf(11.5), pal.ink, false, true);
+                addHit(IdNotifyQuietEnd, edBtn, 2);
+
+                RectF zSw(qBox.GetRight() - pxf(44), qBox.Y + (qBox.Height - pxf(18)) * 0.5f, pxf(34), pxf(18));
+                drawSwitch(g, zSw, draft.notifyQuietAllowZero, pal.accent, dark);
+                drawUiText(g, L"余额归零（¥0.00）仍提醒",
+                           RectF(edBtn.GetRight() + pxf(10), qBox.Y, zSw.X - edBtn.GetRight() - pxf(18), qBox.Height),
+                           pxf(11.2), pal.secondary, false, false, true);
+                addHit(IdNotifyQuietAllowZero, RectF(edBtn.GetRight() + pxf(10), qBox.Y, qBox.GetRight() - edBtn.GetRight() - pxf(10), qBox.Height), 1);
+                y += pxf(48);
+            }
         }
     }
 
@@ -1447,55 +1614,199 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 4: Antigravity (AGY)
+    // PAGE 4: Antigravity (AGY) — Compact Card Layout (0-scroll)
     // =========================================================================
     else if (page == 4) {
-        pageHeader(L"Antigravity (AGY)", L"任务栏精简显示 Gemini 5h/7d，悬浮卡完整展示 Gemini + Claude 四条额度、AI Credits 与可选 7 日统计。");
-        drawToggleRow(IdAgyEnable, L"启用 Antigravity 额度监控", L"与悬浮卡顶部 AGY 开关同步（四项不可全关）。", draft.agyEnabled);
-        drawDropdownRow(IdAgyFollow, L"显示时机", L"可始终常驻，或仅在 Antigravity 桌面端运行时显现。",
-                        draft.agyFollowApp ? L"跟随 Antigravity 运行" : L"始终常驻显示");
-        drawToggleRow(IdAgy5h, L"任务栏显示 Gemini 5 小时额度", L"控制任务栏主条上的 5h 槽位。", draft.agyShow5h);
-        drawToggleRow(IdAgy7d, L"任务栏显示 Gemini 每周额度", L"控制任务栏主条上的 7d 槽位。", draft.agyShow7d);
-        drawToggleRow(IdAgyCredits, L"悬浮卡显示 AI Credits 余额", L"开启后在 Antigravity 悬浮卡右上角展示实时 AI Credits 余额。", draft.agyShowCredits);
-        drawToggleRow(IdAgyShowStats, L"开启任务栏浮窗数据统计", L"关闭后毛玻璃浮窗不显示 7 日柱图与明细，且停止后台会话日志扫描。", draft.agyShowStats);
-        if (draft.agyShowStats) {
-            drawDropdownRow(IdAgyStatsMetric, L"浮窗默认统计指标", L"与毛玻璃卡片内 [Token | 额度%] 按钮双向同步。",
-                            draft.agyStatsMetric == "pct" ? L"周额度消耗 %" : L"Token 用量");
-        }
+        pageHeader(L"Antigravity (AGY)", L"任务栏精简显示 Gemini 5h/7d，悬浮卡展示 Gemini + Claude 四条额度、AI Credits 与 7 日统计。");
+
+        auto drawCompactCheck = [&](int id, RectF r, bool on, const std::wstring &title, const std::wstring &sub) {
+            Color bg = on ? Color(dark ? 44 : 28, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                          : (hoverId == id ? pal.hover : (dark ? Color(145, 22, 25, 33) : Color(235, 244, 247, 252)));
+            Color bd = on ? Color(dark ? 150 : 185, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB()) : pal.border;
+            drawPanel(g, r, pxf(8), bg, bd);
+            RectF chk(r.X + pxf(10), r.Y + (r.Height - pxf(16)) * 0.5f, pxf(16), pxf(16));
+            if (on) {
+                fillRound(g, chk, pxf(4), pal.accent);
+                drawUiText(g, L"✓", chk, pxf(11), dark ? Color(255, 10, 18, 30) : Color(255, 255, 255, 255), true, true);
+            } else {
+                drawPanel(g, chk, pxf(4), Color(0, 0, 0, 0), pal.muted);
+            }
+            drawUiText(g, title, RectF(chk.GetRight() + pxf(8), r.Y + pxf(6), r.GetRight() - chk.GetRight() - pxf(14), pxf(17)),
+                       pxf(12), on ? pal.ink : pal.secondary, on, false);
+            drawUiText(g, sub, RectF(chk.GetRight() + pxf(8), r.Y + pxf(24), r.GetRight() - chk.GetRight() - pxf(14), pxf(14)),
+                       pxf(10.2), pal.muted, false, false);
+            addHit(id, r, 1);
+        };
+
+        auto drawInlineDrop = [&](int id, float x0, float y0, float w0, const std::wstring &lbl, const std::wstring &val) {
+            drawUiText(g, lbl, RectF(x0, y0, pxf(54), pxf(24)), pxf(11.2), pal.muted, false, false);
+            RectF br(x0 + pxf(56), y0, std::max(pxf(60), w0 - pxf(56)), pxf(24));
+            drawPanel(g, br, pxf(5), hoverId == id ? pal.active : pal.hover, pal.border);
+            drawUiText(g, val, RectF(br.X + pxf(8), br.Y, br.Width - pxf(20), br.Height), pxf(11.2), pal.ink, false, false);
+            drawUiText(g, L"▾", RectF(br.GetRight() - pxf(16), br.Y, pxf(12), br.Height), pxf(10), pal.secondary, false, true);
+            addHit(id, br, 2);
+        };
+
+        // Top Enable Card
+        RectF enCard(cx, y, cw, pxf(48));
+        drawPanel(g, enCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"启用 Antigravity 额度监控", RectF(enCard.X + pxf(14), enCard.Y + pxf(6), enCard.Width - pxf(76), pxf(18)), pxf(13), pal.ink, true, false);
+        drawUiText(g, L"与悬浮卡顶部 AGY 开关同步（四项不可全关）。", RectF(enCard.X + pxf(14), enCard.Y + pxf(26), enCard.Width - pxf(76), pxf(15)), pxf(11), pal.muted, false, false);
+        RectF enSw(enCard.GetRight() - pxf(54), enCard.Y + (enCard.Height - pxf(22)) * 0.5f, pxf(42), pxf(22));
+        drawSwitch(g, enSw, draft.agyEnabled, pal.accent, dark);
+        addHit(IdAgyEnable, enSw, 1);
+        y = enCard.GetBottom() + pxf(10);
+
+        // Card 1: Display Content (2x2 Check-Chips + Compact Dropdown Row)
+        RectF dispCard(cx, y, cw, pxf(176));
+        drawPanel(g, dispCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"显示内容", RectF(dispCard.X + pxf(14), dispCard.Y + pxf(9), dispCard.Width * 0.4f, pxf(18)), pxf(12.5), pal.ink, true, false);
+        drawUiText(g, L"勾选任务栏与悬浮卡要展示的模块", RectF(dispCard.X + dispCard.Width * 0.45f, dispCard.Y + pxf(10), dispCard.Width * 0.55f - pxf(14), pxf(16)), pxf(10.8), pal.muted, false, false, true);
+
+        float cg = pxf(8);
+        float c2w = (dispCard.Width - pxf(28) - cg) * 0.5f;
+        float ch = pxf(44);
+        float cy1 = dispCard.Y + pxf(34);
+        float cy2 = cy1 + ch + pxf(8);
+        drawCompactCheck(IdAgy5h, RectF(dispCard.X + pxf(14), cy1, c2w, ch), draft.agyShow5h, L"任务栏 5h 额度", L"Gemini 5 小时窗口");
+        drawCompactCheck(IdAgy7d, RectF(dispCard.X + pxf(14) + c2w + cg, cy1, c2w, ch), draft.agyShow7d, L"任务栏 7d 额度", L"Gemini 每周窗口");
+        drawCompactCheck(IdAgyCredits, RectF(dispCard.X + pxf(14), cy2, c2w, ch), draft.agyShowCredits, L"浮窗 AI Credits", L"悬浮卡右上角展示余额");
+        drawCompactCheck(IdAgyShowStats, RectF(dispCard.X + pxf(14) + c2w + cg, cy2, c2w, ch), draft.agyShowStats, L"浮窗 7 日数据统计", L"关闭后停止后台日志扫描");
+
+        float barY = cy2 + ch + pxf(10);
+        g.DrawLine(&divPen, dispCard.X + pxf(14), barY, dispCard.GetRight() - pxf(14), barY);
+        float dY = barY + pxf(8);
+        float dGap = pxf(10);
+        float dW = (dispCard.Width - pxf(28) - dGap * 2.f) / 3.f;
         std::wstring planVal = draft.agyPlanBadge == "auto" ? L"自动检测"
-                             : (draft.agyPlanBadge == "none" ? L"隐藏徽章" : wide(draft.agyPlanBadge));
-        drawDropdownRow(IdAgyPlan, L"订阅计划徽章", L"因 agy CLI 暂不返回订阅档位，可手动指定 Plus / Pro / Ultra 显示。", planVal);
+                             : (draft.agyPlanBadge == "none" ? L"隐藏" : wide(draft.agyPlanBadge));
+        drawInlineDrop(IdAgyFollow, dispCard.X + pxf(14), dY, dW, L"显示时机", draft.agyFollowApp ? L"跟随 AGY" : L"始终常驻");
+        drawInlineDrop(IdAgyStatsMetric, dispCard.X + pxf(14) + dW + dGap, dY, dW, L"浮窗指标", draft.agyStatsMetric == "pct" ? L"周额度 %" : L"Token 用量");
+        drawInlineDrop(IdAgyPlan, dispCard.X + pxf(14) + (dW + dGap) * 2.f, dY, dW, L"订阅徽章", planVal);
+        y = dispCard.GetBottom() + pxf(10);
+
+        // Card 2: CLI Path & Refresh
+        RectF cliCard(cx, y, cw, pxf(114));
+        drawPanel(g, cliCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"CLI 路径与刷新", RectF(cliCard.X + pxf(14), cliCard.Y + pxf(9), cliCard.Width * 0.45f, pxf(18)), pxf(12.5), pal.ink, true, false);
+        drawUiText(g, L"复用本机 Antigravity 官方登录态", RectF(cliCard.X + cliCard.Width * 0.45f, cliCard.Y + pxf(10), cliCard.Width * 0.55f - pxf(14), pxf(16)), pxf(10.8), pal.muted, false, false, true);
 
         auto detected = findAgyBinary(draft.agyPath);
-        std::wstring pathSub = detected.empty() ? L"未检测到 agy.exe，点击右侧一键安装官方组件"
-                                                : L"当前使用：" + detected.wstring();
-        drawActionRow(IdAgyBrowse, L"Antigravity CLI (agy) 路径", pathSub, L"浏览...");
-        drawActionRow(IdAgyInstall, L"一键安装官方 agy 组件", L"安装后自动复用 Antigravity 桌面端登录态，无需用命令行。", L"安装官方 agy");
-        drawToggleRow(IdAgyStatusLine, L"启用 agy StatusLine 亚秒级实时联动", L"CLI 活跃时通过官方 statusLine 钩子秒级同步至任务栏。", draft.agyUseStatusLine);
-        drawDropdownRow(IdAgyInterval, L"自动刷新间隔", L"保存后立即生效。", std::to_wstring(draft.agyInterval) + L" 秒");
+        std::wstring pathSub = detected.empty() ? L"未检测到 agy.exe，点击右侧一键安装" : detected.wstring();
+        float pY = cliCard.Y + pxf(33);
+        drawUiText(g, L"Antigravity CLI (agy.exe)", RectF(cliCard.X + pxf(14), pY, cliCard.Width - pxf(200), pxf(16)), pxf(11.8), pal.ink, false, false);
+        drawUiText(g, pathSub, RectF(cliCard.X + pxf(14), pY + pxf(17), cliCard.Width - pxf(200), pxf(15)), pxf(10.5), pal.muted, false, false);
+        RectF instBtn(cliCard.GetRight() - pxf(102), pY + pxf(4), pxf(88), pxf(24));
+        RectF brwBtn(instBtn.X - pxf(72), pY + pxf(4), pxf(66), pxf(24));
+        drawPanel(g, brwBtn, pxf(5), hoverId == IdAgyBrowse ? pal.active : pal.hover, pal.border);
+        drawUiText(g, L"浏览...", brwBtn, pxf(11.2), pal.ink, false, true);
+        addHit(IdAgyBrowse, brwBtn, 0);
+        drawPanel(g, instBtn, pxf(5), hoverId == IdAgyInstall ? pal.active : pal.hover, pal.border);
+        drawUiText(g, L"一键安装 agy", instBtn, pxf(11.2), pal.ink, false, true);
+        addHit(IdAgyInstall, instBtn, 0);
+
+        float rY = pY + pxf(39);
+        g.DrawLine(&divPen, cliCard.X + pxf(14), rY, cliCard.GetRight() - pxf(14), rY);
+        drawInlineDrop(IdAgyInterval, cliCard.X + pxf(14), rY + pxf(9), pxf(166), L"刷新间隔", std::to_wstring(draft.agyInterval) + L" 秒");
+        RectF slSw(cliCard.GetRight() - pxf(52), rY + pxf(12), pxf(38), pxf(19));
+        drawSwitch(g, slSw, draft.agyUseStatusLine, pal.accent, dark);
+        drawUiText(g, L"agy StatusLine 实时联动", RectF(cliCard.X + pxf(200), rY + pxf(9), slSw.X - cliCard.X - pxf(208), pxf(24)),
+                   pxf(11.5), pal.secondary, false, false, true);
+        addHit(IdAgyStatusLine, RectF(cliCard.X + pxf(200), rY + pxf(6), cliCard.GetRight() - cliCard.X - pxf(200), pxf(30)), 1);
+        y = cliCard.GetBottom() + pxf(10);
     }
 
     // =========================================================================
-    // PAGE 5: Codex (CDX)
+    // PAGE 5: Codex (CDX) — Compact Card Layout (0-scroll)
     // =========================================================================
     else if (page == 5) {
-        pageHeader(L"Codex (CDX)", L"自动复用本机 Codex 桌面端自带的 codex.exe，支持切号热同步、重置卡监控与可选 7 日统计。");
-        drawToggleRow(IdCdxEnable, L"启用 Codex 额度监控", L"与悬浮卡顶部 CDX 开关同步（关闭后停用后台进程）。", draft.cdxEnabled);
-        drawDropdownRow(IdCdxFollow, L"显示时机", L"默认始终常驻，也可跟随 ChatGPT / Codex 桌面进程启停。",
-                        draft.cdxFollowApp ? L"跟随 ChatGPT / Codex 运行" : L"始终常驻显示");
-        drawToggleRow(IdCdx5h, L"任务栏显示 5 小时额度", L"Plus 默认显示，Pro 系列默认隐藏，可手动覆盖。", draft.cdxHourVisible(app->cdx));
-        drawToggleRow(IdCdx7d, L"任务栏显示每周额度", L"与 5 小时额度可独立开关。", draft.cdxWeekVisible(app->cdx));
-        drawActionRow(IdCdxPlanDef, L"按套餐自动选择", L"恢复 Plus 两项、Pro 系列仅周额度默认。", L"恢复套餐默认");
-        drawToggleRow(IdCdxResetCards, L"悬浮卡显示重置卡与最近过期时间", L"0 张时自动隐藏；旧版 CLI 无过期字段时自动仅显示张数。", draft.cdxShowResetCards);
-        drawToggleRow(IdCdxShowStats, L"开启任务栏浮窗数据统计", L"关闭后毛玻璃浮窗不显示 7 日柱图与明细，且停止 ~/.codex/sessions 扫描。", draft.cdxShowStats);
-        if (draft.cdxShowStats) {
-            drawDropdownRow(IdCdxStatsMetric, L"浮窗默认统计指标", L"与毛玻璃卡片内 [Token | 额度%] 按钮双向同步。",
-                            draft.cdxStatsMetric == "pct" ? L"周额度消耗 %" : L"Token 用量");
-        }
+        pageHeader(L"Codex (CDX)", L"自动复用本机 Codex 桌面端自带的 codex.exe，支持切号热同步、重置卡监控与 7 日统计。");
+
+        auto drawCompactCheck = [&](int id, RectF r, bool on, const std::wstring &title, const std::wstring &sub) {
+            Color bg = on ? Color(dark ? 44 : 28, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                          : (hoverId == id ? pal.hover : (dark ? Color(145, 22, 25, 33) : Color(235, 244, 247, 252)));
+            Color bd = on ? Color(dark ? 150 : 185, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB()) : pal.border;
+            drawPanel(g, r, pxf(8), bg, bd);
+            RectF chk(r.X + pxf(10), r.Y + (r.Height - pxf(16)) * 0.5f, pxf(16), pxf(16));
+            if (on) {
+                fillRound(g, chk, pxf(4), pal.accent);
+                drawUiText(g, L"✓", chk, pxf(11), dark ? Color(255, 10, 18, 30) : Color(255, 255, 255, 255), true, true);
+            } else {
+                drawPanel(g, chk, pxf(4), Color(0, 0, 0, 0), pal.muted);
+            }
+            drawUiText(g, title, RectF(chk.GetRight() + pxf(8), r.Y + pxf(6), r.GetRight() - chk.GetRight() - pxf(14), pxf(17)),
+                       pxf(12), on ? pal.ink : pal.secondary, on, false);
+            drawUiText(g, sub, RectF(chk.GetRight() + pxf(8), r.Y + pxf(24), r.GetRight() - chk.GetRight() - pxf(14), pxf(14)),
+                       pxf(10.2), pal.muted, false, false);
+            addHit(id, r, 1);
+        };
+
+        auto drawInlineDrop = [&](int id, float x0, float y0, float w0, const std::wstring &lbl, const std::wstring &val) {
+            drawUiText(g, lbl, RectF(x0, y0, pxf(54), pxf(24)), pxf(11.2), pal.muted, false, false);
+            RectF br(x0 + pxf(56), y0, std::max(pxf(60), w0 - pxf(56)), pxf(24));
+            drawPanel(g, br, pxf(5), hoverId == id ? pal.active : pal.hover, pal.border);
+            drawUiText(g, val, RectF(br.X + pxf(8), br.Y, br.Width - pxf(20), br.Height), pxf(11.2), pal.ink, false, false);
+            drawUiText(g, L"▾", RectF(br.GetRight() - pxf(16), br.Y, pxf(12), br.Height), pxf(10), pal.secondary, false, true);
+            addHit(id, br, 2);
+        };
+
+        // Top Enable Card
+        RectF enCard(cx, y, cw, pxf(48));
+        drawPanel(g, enCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"启用 Codex 额度监控", RectF(enCard.X + pxf(14), enCard.Y + pxf(6), enCard.Width - pxf(76), pxf(18)), pxf(13), pal.ink, true, false);
+        drawUiText(g, L"与悬浮卡顶部 CDX 开关同步（关闭后停用后台进程）。", RectF(enCard.X + pxf(14), enCard.Y + pxf(26), enCard.Width - pxf(76), pxf(15)), pxf(11), pal.muted, false, false);
+        RectF enSw(enCard.GetRight() - pxf(54), enCard.Y + (enCard.Height - pxf(22)) * 0.5f, pxf(42), pxf(22));
+        drawSwitch(g, enSw, draft.cdxEnabled, pal.accent, dark);
+        addHit(IdCdxEnable, enSw, 1);
+        y = enCard.GetBottom() + pxf(10);
+
+        // Card 1: Display Content (2x2 Check-Chips + Auto Plan Button + Compact Dropdown Row)
+        RectF dispCard(cx, y, cw, pxf(176));
+        drawPanel(g, dispCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"显示内容", RectF(dispCard.X + pxf(14), dispCard.Y + pxf(9), dispCard.Width * 0.4f, pxf(18)), pxf(12.5), pal.ink, true, false);
+        RectF planBtn(dispCard.GetRight() - pxf(112), dispCard.Y + pxf(7), pxf(98), pxf(21));
+        drawPanel(g, planBtn, pxf(5), hoverId == IdCdxPlanDef ? pal.active : pal.hover, pal.border);
+        drawUiText(g, L"按套餐自动选择", planBtn, pxf(10.8), pal.secondary, false, true);
+        addHit(IdCdxPlanDef, planBtn, 0);
+
+        float cg = pxf(8);
+        float c2w = (dispCard.Width - pxf(28) - cg) * 0.5f;
+        float ch = pxf(44);
+        float cy1 = dispCard.Y + pxf(34);
+        float cy2 = cy1 + ch + pxf(8);
+        drawCompactCheck(IdCdx5h, RectF(dispCard.X + pxf(14), cy1, c2w, ch), draft.cdxHourVisible(app->cdx), L"任务栏 5h 额度", L"Plus 默认开 / Pro 默认关");
+        drawCompactCheck(IdCdx7d, RectF(dispCard.X + pxf(14) + c2w + cg, cy1, c2w, ch), draft.cdxWeekVisible(app->cdx), L"任务栏 7d 额度", L"每周窗口独立开关");
+        drawCompactCheck(IdCdxResetCards, RectF(dispCard.X + pxf(14), cy2, c2w, ch), draft.cdxShowResetCards, L"浮窗重置卡", L"展示可用张数与最近过期");
+        drawCompactCheck(IdCdxShowStats, RectF(dispCard.X + pxf(14) + c2w + cg, cy2, c2w, ch), draft.cdxShowStats, L"浮窗 7 日数据统计", L"关闭后停止 sessions 扫描");
+
+        float barY = cy2 + ch + pxf(10);
+        g.DrawLine(&divPen, dispCard.X + pxf(14), barY, dispCard.GetRight() - pxf(14), barY);
+        float dY = barY + pxf(8);
+        float dW = (dispCard.Width - pxf(28) - pxf(12)) * 0.5f;
+        drawInlineDrop(IdCdxFollow, dispCard.X + pxf(14), dY, dW, L"显示时机", draft.cdxFollowApp ? L"跟随 ChatGPT / Codex" : L"始终常驻显示");
+        drawInlineDrop(IdCdxStatsMetric, dispCard.X + pxf(14) + dW + pxf(12), dY, dW, L"浮窗指标", draft.cdxStatsMetric == "pct" ? L"周额度 %" : L"Token 用量");
+        y = dispCard.GetBottom() + pxf(10);
+
+        // Card 2: CLI Path & Refresh
+        RectF cliCard(cx, y, cw, pxf(114));
+        drawPanel(g, cliCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"CLI 路径与刷新", RectF(cliCard.X + pxf(14), cliCard.Y + pxf(9), cliCard.Width * 0.45f, pxf(18)), pxf(12.5), pal.ink, true, false);
+        drawUiText(g, L"同时监听 rateLimits/updated 实时事件", RectF(cliCard.X + cliCard.Width * 0.42f, cliCard.Y + pxf(10), cliCard.Width * 0.58f - pxf(14), pxf(16)), pxf(10.8), pal.muted, false, false, true);
+
         auto detectedC = findCodexBinary(draft.cdxPath);
-        std::wstring cSub = detectedC.empty() ? L"未检测到 codex.exe，请手动指定" : L"当前使用：" + detectedC.wstring();
-        drawActionRow(IdCdxBrowse, L"Codex CLI 路径", cSub, L"浏览...");
-        drawDropdownRow(IdCdxInterval, L"自动刷新间隔", L"同时监听 account/rateLimits/updated 实时事件。", std::to_wstring(draft.cdxInterval) + L" 秒");
+        std::wstring cSub = detectedC.empty() ? L"未检测到 codex.exe，请手动指定" : detectedC.wstring();
+        float pY = cliCard.Y + pxf(33);
+        drawUiText(g, L"Codex CLI (codex.exe)", RectF(cliCard.X + pxf(14), pY, cliCard.Width - pxf(110), pxf(16)), pxf(11.8), pal.ink, false, false);
+        drawUiText(g, cSub, RectF(cliCard.X + pxf(14), pY + pxf(17), cliCard.Width - pxf(110), pxf(15)), pxf(10.5), pal.muted, false, false);
+        RectF brwBtn(cliCard.GetRight() - pxf(80), pY + pxf(4), pxf(66), pxf(24));
+        drawPanel(g, brwBtn, pxf(5), hoverId == IdCdxBrowse ? pal.active : pal.hover, pal.border);
+        drawUiText(g, L"浏览...", brwBtn, pxf(11.2), pal.ink, false, true);
+        addHit(IdCdxBrowse, brwBtn, 0);
+
+        float rY = pY + pxf(39);
+        g.DrawLine(&divPen, cliCard.X + pxf(14), rY, cliCard.GetRight() - pxf(14), rY);
+        drawInlineDrop(IdCdxInterval, cliCard.X + pxf(14), rY + pxf(9), pxf(166), L"刷新间隔", std::to_wstring(draft.cdxInterval) + L" 秒");
+        y = cliCard.GetBottom() + pxf(10);
     }
 
     // =========================================================================
@@ -1506,7 +1817,6 @@ void SettingsWindow::render() {
         drawToggleRow(IdDshEnable, L"启用 DeepSeek (DSH) 监控", L"与悬浮卡顶部 DSH 开关同步，支持合体或独立拖动。", draft.dshEnabled);
         drawDropdownRow(IdDshFollow, L"显示时机", L"默认始终常驻，也可仅随 Harness 运行显示。",
                         draft.dshFollowHarness ? L"仅随 Harness 运行显示" : L"始终常驻显示");
-        drawToggleRow(IdDshIcon, L"显示 DeepSeek 鲸鱼图标", L"关闭仅隐藏图标，保留余额与今日消费文本。", draft.dshShowIcon);
 
         std::wstring credState = !tokenStatus.empty() ? tokenStatus
                                  : (deepSeekCredential().empty() ? L"当前未保存凭证；可点击右侧从 Edge/Chrome 一键获取"
@@ -1523,12 +1833,11 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 7: Xiaomi MiMo (Pay-As-You-Go)
+    // PAGE 7: MiMo
     // =========================================================================
     else if (page == 7) {
-        pageHeader(L"小米 MiMo（按量付费）", L"通过小米开放平台官方财务接口实时展示可用余额、今日消费、近 7 日柱图及模型明细。");
+        pageHeader(L"MiMo", L"通过小米开放平台官方财务接口实时展示可用余额、今日消费、近 7 日柱图及模型明细。");
         drawToggleRow(IdMimoEnable, L"启用 MiMo 余额监控", L"与悬浮卡顶部 MiMo 开关同步；关闭后完全停止后台请求（0 唤醒）。", draft.mimoEnabled);
-        drawToggleRow(IdMimoIcon, L"显示小米橙色图标", L"关闭仅隐藏图标，保留余额与今日消费两行文字。", draft.mimoShowIcon);
 
         std::wstring mState = !mimoStatus.empty() ? mimoStatus
                               : (mimoCredential().empty() ? L"当前未保存 API Key；请在下方输入 sk-... 并点击保存测试"
@@ -1559,7 +1868,7 @@ void SettingsWindow::render() {
         y += pxf(34);
     }
 
-    float contentTotalH = (y + float(scrollY)) - (topBarH + pxf(8));
+    float contentTotalH = (y + float(scrollY)) - ((page == 0 || page == 2) ? viewR.Y : (topBarH + pxf(8)));
     maxScroll = std::max(0, int(std::ceil(contentTotalH - viewR.Height + pxf(16))));
     scrollY = std::clamp(scrollY, 0, maxScroll);
 
@@ -1790,7 +2099,7 @@ void SettingsWindow::handleClick(POINT pt) {
             break;
         }
         case IdCombo: {
-            int c = showChoiceMenu(window, menuPt, {L"合体一条（AGY | CDX | DSH | MiMo）", L"拆分为独立条（可互换）"}, draft.merged ? 0 : 1);
+            int c = showChoiceMenu(window, menuPt, {L"合并为一条", L"拆分为独立条（可互换）"}, draft.merged ? 0 : 1);
             if (c >= 0) { draft.merged = (c == 0); render(); }
             break;
         }
@@ -1836,6 +2145,25 @@ void SettingsWindow::handleClick(POINT pt) {
             draft.moduleOrder = {"agy", "cdx", "dsh", "mimo"};
             render();
             break;
+        case IdAppSubTabBase + 0: case IdAppSubTabBase + 1: case IdAppSubTabBase + 2:
+            appearSubTab = id - IdAppSubTabBase;
+            scrollY = 0;
+            render();
+            break;
+        case IdPreviewWarnSim:
+            previewWarnSim = !previewWarnSim;
+            render();
+            break;
+        case IdStylePillBase + 0: case IdStylePillBase + 1: case IdStylePillBase + 2:
+        case IdStylePillBase + 3: case IdStylePillBase + 4: case IdStylePillBase + 5:
+        case IdStylePillBase + 6: {
+            int si = id - IdStylePillBase;
+            if (si >= 0 && si < int(StyleIds.size())) {
+                draft.style = StyleIds[size_t(si)];
+                render();
+            }
+            break;
+        }
 
         case IdDisplayMode: {
             int c = showChoiceMenu(window, menuPt, {L"所有屏幕", L"仅主屏幕"}, draft.displayMode == "all" ? 0 : 1);
@@ -1853,6 +2181,12 @@ void SettingsWindow::handleClick(POINT pt) {
 
         case IdTestToast: app->sendTestToast(); break;
         case IdNotifyMaster: draft.notifyEnabled = !draft.notifyEnabled; render(); break;
+        case IdNotifySubTabBase + 0: case IdNotifySubTabBase + 1: case IdNotifySubTabBase + 2:
+            if (notifySubTab == 0) syncThresholdEditsToDraft();
+            notifySubTab = id - IdNotifySubTabBase;
+            scrollY = 0;
+            render();
+            break;
         case IdNotifyGemReset: draft.notifyGeminiReset = !draft.notifyGeminiReset; render(); break;
         case IdNotifyClaReset: draft.notifyClaudeReset = !draft.notifyClaudeReset; render(); break;
         case IdNotifyCdxReset: draft.notifyCodexReset = !draft.notifyCodexReset; render(); break;
@@ -2246,7 +2580,7 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case WM_CTLCOLOREDIT: {
             HDC dc = reinterpret_cast<HDC>(wp);
             bool dark = self->draft.effectiveDark();
-            SetTextColor(dc, dark ? RGB(240, 242, 248) : RGB(24, 27, 34));
+            SetTextColor(dc, dark ? RGB(240, 242, 248) : RGB(15, 23, 42));
             SetBkColor(dc, dark ? RGB(28, 30, 38) : RGB(255, 255, 255));
             if (self->editBrush) DeleteObject(self->editBrush);
             self->editBrush = CreateSolidBrush(dark ? RGB(28, 30, 38) : RGB(255, 255, 255));

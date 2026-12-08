@@ -42,7 +42,7 @@ try {
     Write-Host "[3/3] Linking $exe..." -ForegroundColor Cyan
     & $Compiler @opts @objects (Join-Path $out 'app.res') '-o' $exe `
         '-lgdiplus' '-lcomctl32' '-ldwmapi' '-lcomdlg32' '-lshell32' '-lshlwapi' `
-        '-lole32' '-ladvapi32' '-luuid' '-lgdi32' '-luser32' '-lwinhttp' '-lcredui'
+        '-lole32' '-ladvapi32' '-luuid' '-lgdi32' '-luser32' '-lwinhttp' '-lcredui' '-lwtsapi32' '-liphlpapi'
     if ($LASTEXITCODE -ne 0) { throw 'Linking failed' }
 
     Get-Item $exe | Select-Object FullName, Length, LastWriteTime

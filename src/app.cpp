@@ -1,6 +1,12 @@
 #include "app.hpp"
 #include "settings_window.hpp"
 #include <windowsx.h>
+#include <wtsapi32.h>
+
+namespace {
+using FnNotifyIpInterfaceChange = ULONG(WINAPI *)(USHORT, void (WINAPI *)(PVOID, PVOID, ULONG), PVOID, BOOLEAN, HANDLE *);
+using FnCancelMibChangeNotify2 = ULONG(WINAPI *)(HANDLE);
+} // namespace
 
 namespace aqb {
 
@@ -712,6 +718,19 @@ void Application::start() {
     SetTimer(controller, 10, 800, nullptr); // taskbar & fullscreen & tray retry monitor
 
     if (!mockMode) {
+        if (WTSRegisterSessionNotification(controller, NOTIFY_FOR_THIS_SESSION))
+            wtsRegistered = true;
+        if (HMODULE iph = LoadLibraryW(L"iphlpapi.dll")) {
+            if (auto fn = reinterpret_cast<FnNotifyIpInterfaceChange>(GetProcAddress(iph, "NotifyIpInterfaceChange"))) {
+                auto onNet = [](PVOID ctx, PVOID, ULONG) WINAPI {
+                    auto *a = static_cast<Application *>(ctx);
+                    if (a && !a->stopping && a->controller)
+                        PostMessageW(a->controller, MsgNetChanged, 0, 0);
+                };
+                fn(0 /* AF_UNSPEC */, onNet, this, FALSE, &netNotifyHandle);
+            }
+        }
+
         agyThread = std::thread(&Application::runAgyWorker, this);
         cdxThread = std::thread(&Application::runCodexWorker, this);
         dshThread = std::thread(&Application::runDeepSeekWorker, this);
@@ -740,6 +759,17 @@ void Application::stop() {
     flyout.reset();
     overlays.clear();
     removeTrayIcon();
+    if (netNotifyHandle) {
+        if (HMODULE iph = GetModuleHandleW(L"iphlpapi.dll")) {
+            if (auto fn = reinterpret_cast<FnCancelMibChangeNotify2>(GetProcAddress(iph, "CancelMibChangeNotify2")))
+                fn(netNotifyHandle);
+        }
+        netNotifyHandle = nullptr;
+    }
+    if (wtsRegistered && controller) {
+        WTSUnRegisterSessionNotification(controller);
+        wtsRegistered = false;
+    }
     if (controller) {
         DestroyWindow(controller);
         controller = nullptr;
@@ -913,6 +943,7 @@ void Application::applySettings(const Settings &next, bool saveDisk) {
     }
     fireToasts(notifier.observeDeepSeek(dsh, settings));
     fireToasts(notifier.observeMiMo(mimo, settings));
+    updateTrayTooltip();
     cv.notify_all();
     rebuildOverlays();
     if (flyout && flyout->visible) flyout->refreshLayoutAndPaint();
@@ -1130,8 +1161,13 @@ void Application::flushToastQueue() {
 }
 
 void Application::onSystemWake() {
-    notifier.rebaselineOnWake();
-    refreshAll(true);
+    scheduleDeferredRefresh(2000, true);
+}
+
+void Application::scheduleDeferredRefresh(int delayMs, bool rebaseline) {
+    if (mockMode || stopping || !controller) return;
+    if (rebaseline) notifier.rebaselineOnWake();
+    SetTimer(controller, 12, UINT(std::clamp(delayMs, 500, 10000)), nullptr);
 }
 
 void Application::sendTestToast() {
@@ -1163,7 +1199,7 @@ void Application::addTrayIcon() {
     NOTIFYICONDATAW nid{sizeof(nid)};
     nid.hWnd = controller;
     nid.uID = 1;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = MsgTray;
     nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
     wcsncpy_s(nid.szTip, L"AI Quota Bar (AGY · Codex · DeepSeek · MiMo)", _TRUNCATE);
@@ -1171,9 +1207,51 @@ void Application::addTrayIcon() {
         nid.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
         trayAdded = true;
+        lastTrayTip.clear();
+        updateTrayTooltip(true);
     } else {
         trayRetryAt = GetTickCount64() + 5000;
     }
+}
+
+void Application::updateTrayTooltip(bool force) {
+    if (!trayAdded || !controller) return;
+    auto fmtPct = [](const std::optional<WindowQuota> &q) -> std::wstring {
+        if (!q) return L"--";
+        return std::to_wstring(int(std::lround(q->remaining))) + L"%";
+    };
+
+    std::wstring line1 = std::wstring(L"AI Quota Bar v") + AppVersion;
+    std::wstring line2;
+    if (settings.agyEnabled) {
+        line2 += L"AGY " + fmtPct(agy.gemini5h) + L"/" + fmtPct(agy.gemini7d);
+    }
+    if (settings.cdxEnabled) {
+        if (!line2.empty()) line2 += L" · ";
+        line2 += L"CDX " + fmtPct(cdx.hour) + L"/" + fmtPct(cdx.week);
+    }
+    std::wstring line3;
+    if (settings.dshEnabled) {
+        line3 += L"DS " + moneyLabel(dsh.primaryBalance(), dsh.currency());
+    }
+    if (settings.mimoEnabled) {
+        if (!line3.empty()) line3 += L" · ";
+        line3 += L"MiMo " + moneyLabel(mimo.totalAvailable, mimo.displayCurrency());
+    }
+
+    std::wstring tip = line1;
+    if (!line2.empty()) tip += L"\n" + line2;
+    if (!line3.empty()) tip += L"\n" + line3;
+    if (tip.size() > 125) tip.resize(125);
+    if (!force && tip == lastTrayTip) return;
+    lastTrayTip = tip;
+
+    NOTIFYICONDATAW nid{sizeof(nid)};
+    nid.hWnd = controller;
+    nid.uID = 1;
+    nid.uFlags = NIF_TIP | NIF_SHOWTIP;
+    wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 void Application::removeTrayIcon() {
@@ -1493,6 +1571,7 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
                 }
                 if (widthChanged) self->layoutOverlays();
                 for (auto &o : self->overlays) { o->render(); o->ensureAnimTimer(); }
+                self->updateTrayTooltip();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();
             }
@@ -1536,6 +1615,7 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
                 }
                 if (widthChanged) self->layoutOverlays();
                 for (auto &o : self->overlays) { o->render(); o->ensureAnimTimer(); }
+                self->updateTrayTooltip();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();
             }
@@ -1578,6 +1658,7 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
                 self->fireToasts(self->notifier.observeDeepSeek(self->dsh, self->settings));
                 self->layoutOverlays();
                 for (auto &o : self->overlays) o->render();
+                self->updateTrayTooltip();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();
             }
@@ -1595,6 +1676,7 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
                 self->fireToasts(self->notifier.observeMiMo(self->mimo, self->settings));
                 self->layoutOverlays();
                 for (auto &o : self->overlays) o->render();
+                self->updateTrayTooltip();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();
             }
@@ -1620,11 +1702,22 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
         case WM_TIMER:
             if (wp == 10) self->checkTaskbars();
             else if (wp == 11) self->flushToastQueue();
+            else if (wp == 12) {
+                KillTimer(h, 12);
+                self->refreshAll(true);
+            }
             return 0;
         case WM_POWERBROADCAST:
             if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)
                 self->onSystemWake();
             return TRUE;
+        case WM_WTSSESSION_CHANGE:
+            if (wp == WTS_SESSION_UNLOCK)
+                self->scheduleDeferredRefresh(2000, false);
+            return 0;
+        case MsgNetChanged:
+            self->scheduleDeferredRefresh(3000, false);
+            return 0;
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
             self->rebuildOverlays();

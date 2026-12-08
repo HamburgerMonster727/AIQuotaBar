@@ -290,7 +290,7 @@ static json httpGetDeepSeek(const std::wstring &host, const std::wstring &path,
     if (host != L"platform.deepseek.com") throw std::runtime_error("Invalid DeepSeek host");
     if (!validDeepSeekCredential(token)) throw std::runtime_error("Invalid DeepSeek credential");
 
-    WinHttpGuard session(WinHttpOpen(L"AIQuotaBar/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpGuard session(WinHttpOpen(L"AIQuotaBar/1.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 5000);
     WinHttpGuard conn(WinHttpConnect(session.h, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));

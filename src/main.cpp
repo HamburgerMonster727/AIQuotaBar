@@ -317,9 +317,9 @@ int runSelfTests(std::ostream &out) {
     // 10. Test DeepSeek & MiMo customizable low-balance Win11 alerts + anti-spam + recharge reset + v1.0 version
     {
         Settings s;
-        check(std::wstring(AppVersion) == L"1.1" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
+        check(std::wstring(AppVersion) == L"1.2" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
               std::abs(s.notifyDshLowThreshold - 5.0) < 0.001 && std::abs(s.notifyMimoLowThreshold - 5.0) < 0.001,
-              "AppVersion is v1.1 and DS/MiMo balance alerts default to 5.0 RMB");
+              "AppVersion is v1.2 and DS/MiMo balance alerts default to 5.0 RMB");
         s.dshEnabled = true; s.mimoEnabled = true;
         s.notifyDshLowThreshold = 10.0; s.notifyMimoLowThreshold = 5.0;
         auto sRt = Settings::fromJson(s.toJson());
@@ -422,6 +422,8 @@ int runSelfTests(std::ostream &out) {
 } // namespace aqb
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int) {
+    // Prevent agy.exe child processes from spawning detached auto-updater console windows (black flash)
+    SetEnvironmentVariableW(L"AGY_CLI_DISABLE_AUTO_UPDATE", L"true");
     std::wstring args = cmdLine ? cmdLine : L"";
     if (args.find(L"--statusline-sink") != std::wstring::npos) {
         // Ultra-fast zero-console GUI sink for Antigravity statusLine hook (replaces cmd/powershell bridge)

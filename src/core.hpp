@@ -40,8 +40,8 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 using namespace Gdiplus;
 
-constexpr wchar_t AppVersion[] = L"1.1";
-constexpr char AppVersionUtf8[] = "1.1";
+constexpr wchar_t AppVersion[] = L"1.2";
+constexpr char AppVersionUtf8[] = "1.2";
 constexpr wchar_t AppName[] = L"AI Quota Bar";
 constexpr wchar_t AppUserModelId[] = L"AIQuotaBar.Native.Win11";
 
@@ -54,6 +54,7 @@ constexpr UINT MsgMiMoUpdate = WM_APP + 6;
 constexpr UINT MsgStats30Update = WM_APP + 7;
 constexpr UINT MsgLocalStatsUpdate = WM_APP + 8;
 constexpr UINT MsgTray = WM_APP + 12;
+constexpr UINT MsgNetChanged = WM_APP + 13;
 
 constexpr UINT CmdTraySettings = 40001;
 constexpr UINT CmdTrayRefresh = 40002;

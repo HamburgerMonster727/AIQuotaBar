@@ -22,6 +22,7 @@ static std::string runHiddenProcess(const std::wstring &exe, const std::wstring 
     PROCESS_INFORMATION pi{};
     std::wstring cmd = quoteArg(exe) + L" " + args;
     std::wstring workDir = dataDirectory().wstring(); // Non-git folder so agy -p never spawns git.exe!
+    SetEnvironmentVariableW(L"AGY_CLI_DISABLE_AUTO_UPDATE", L"true"); // Suppress agy detached auto-updater black console flash
     BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                              nullptr, workDir.empty() ? nullptr : workDir.c_str(), &si, &pi);

@@ -37,6 +37,9 @@ struct SettingsWindow {
     int hoverId = 0;
     int activeSlider = 0; // 1:scale 2:bgOpacity 3:iconOpacity
     int64_t animPreviewStart = -1;
+    int appearSubTab = 0;       // 0:布局与排序 1:样式与配色 2:显示细节
+    bool previewWarnSim = false;// simulate low-quota & ¥0.00 in Appearance preview dock
+    int notifySubTab = 0;       // 0:预警阈值 1:重置与重置卡 2:勿扰模式
 
     // Data Statistics (Page 3) interactive states
     int statsPlatform = -1;     // -1:总览 0:AGY 1:Codex 2:DeepSeek 3:MiMo

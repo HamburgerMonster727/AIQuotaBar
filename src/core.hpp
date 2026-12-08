@@ -40,8 +40,8 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 using namespace Gdiplus;
 
-constexpr wchar_t AppVersion[] = L"1.0";
-constexpr char AppVersionUtf8[] = "1.0";
+constexpr wchar_t AppVersion[] = L"1.1";
+constexpr char AppVersionUtf8[] = "1.1";
 constexpr wchar_t AppName[] = L"AI Quota Bar";
 constexpr wchar_t AppUserModelId[] = L"AIQuotaBar.Native.Win11";
 
@@ -178,6 +178,7 @@ struct Settings {
     bool showBrandIcons = true;
     bool letters = true;
     std::vector<StylePref> prefs = std::vector<StylePref>(7);
+    std::vector<std::string> moduleOrder = {"agy", "cdx", "dsh", "mimo"};
 
     // General
     std::string displayMode = "all"; // "all", "primary", "selected"
@@ -193,8 +194,16 @@ struct Settings {
     bool notifyClaudeReset = true;
     bool notifyCodexReset = true;
     bool notifyOnlyIfUsed = true;
-    bool notifyLow5h = true;        // <= 20%
-    bool notifyLow7d = true;        // <= 10%
+    bool notifyLow5h = true;        // legacy fallback
+    bool notifyLow7d = true;        // legacy fallback
+    bool notifyAgyLow5h = true;
+    int notifyAgyLow5hThreshold = 20; // 1..99 (%)
+    bool notifyAgyLow7d = true;
+    int notifyAgyLow7dThreshold = 10; // 1..99 (%)
+    bool notifyCdxLow5h = true;
+    int notifyCdxLow5hThreshold = 20; // 1..99 (%)
+    bool notifyCdxLow7d = true;
+    int notifyCdxLow7dThreshold = 10; // 1..99 (%)
     bool notifyCardAdded = true;    // real-time check
     bool notifyCardTomorrow = true; // 1 calendar day diff
     bool notifyCardOneHour = true;  // <= 60 mins
@@ -202,6 +211,11 @@ struct Settings {
     double notifyDshLowThreshold = 5.0;  // RMB
     bool notifyMimoLowBalance = true;
     double notifyMimoLowThreshold = 5.0; // RMB
+    bool notifyMuteFullscreen = true;
+    bool notifyQuietEnabled = false;
+    int notifyQuietStartHour = 23;       // 0..23
+    int notifyQuietEndHour = 8;          // 0..23
+    bool notifyQuietAllowZero = true;    // allow ¥0.00 exhausted alerts during quiet hours
 
     // Antigravity (AGY)
     bool agyEnabled = true;
@@ -267,8 +281,38 @@ struct Settings {
         }
         return true;
     }
+    void sanitizeModuleOrder() {
+        static const std::array<std::string, 4> kAll = {"agy", "cdx", "dsh", "mimo"};
+        std::vector<std::string> clean;
+        for (const auto &id : moduleOrder) {
+            bool valid = std::find(kAll.begin(), kAll.end(), id) != kAll.end();
+            bool dup = std::find(clean.begin(), clean.end(), id) != clean.end();
+            if (valid && !dup) clean.push_back(id);
+        }
+        for (const auto &id : kAll) {
+            if (std::find(clean.begin(), clean.end(), id) == clean.end()) clean.push_back(id);
+        }
+        moduleOrder = std::move(clean);
+    }
+    std::vector<BarKind> orderedActiveBars() const {
+        static const std::array<std::string, 4> kAll = {"agy", "cdx", "dsh", "mimo"};
+        std::vector<std::string> order = moduleOrder;
+        for (const auto &id : kAll) {
+            if (std::find(order.begin(), order.end(), id) == order.end()) order.push_back(id);
+        }
+        std::vector<BarKind> active;
+        for (const auto &id : order) {
+            if (id == "agy" && agyEnabled) active.push_back(BarKind::Agy);
+            else if (id == "cdx" && cdxEnabled) active.push_back(BarKind::Codex);
+            else if (id == "dsh" && dshEnabled) active.push_back(BarKind::DeepSeek);
+            else if (id == "mimo" && mimoEnabled) active.push_back(BarKind::MiMo);
+        }
+        if (active.empty()) active.push_back(BarKind::Agy);
+        return active;
+    }
     void ensureAtLeastOne() {
         if (!agyEnabled && !cdxEnabled && !dshEnabled && !mimoEnabled) agyEnabled = true;
+        sanitizeModuleOrder();
     }
     bool cdxHourVisible(const CodexState &c) const {
         return cdxShow5h.value_or(!c.weekOnlyPlan());

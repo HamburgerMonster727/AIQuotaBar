@@ -336,14 +336,22 @@ void drawMiMoGlyph(Graphics &g, RectF b, bool active, bool /*lightBg*/) {
 // Taskbar 7-Style Renderer & 3-in-1 Merged Capsule
 // ============================================================================
 
-static Color slotAccentColor(const std::string &hex, bool is5h, const std::optional<WindowQuota> &q,
-                             bool warnColoring, bool stale) {
+static Color slotAccentColor(const std::string &hex, bool /*is5h*/, const std::optional<WindowQuota> & /*q*/,
+                             bool /*warnColoring*/, bool stale) {
     if (stale) return Color(255, 130, 136, 148);
-    if (warnColoring && q) {
-        if (q->remaining <= 10.0) return Color(255, 239, 68, 68);
-        if (is5h && q->remaining <= 20.0) return Color(255, 251, 146, 60);
-    }
     return parseColor(hex, Color(255, 96, 165, 250));
+}
+
+static Color warnAlertColor(bool critical, bool light) {
+    if (critical) return light ? Color(255, 220, 38, 38) : Color(255, 248, 113, 113); // #DC2626 / #F87171
+    return light ? Color(255, 217, 119, 6) : Color(255, 251, 191, 36);               // #D97706 / #FBBF24
+}
+
+static std::optional<Color> thresholdValueColor(double val, double threshold, bool warnColoring, bool light) {
+    if (!warnColoring) return std::nullopt;
+    if (val <= 0.0001) return warnAlertColor(true, light);
+    if (val <= threshold + 0.0001) return warnAlertColor(false, light);
+    return std::nullopt;
 }
 
 static void drawProgressOutline(Graphics &g, GraphicsPath &path, Color track, Color accent, float width, double fill) {
@@ -379,6 +387,7 @@ struct QuotaSlot {
     std::optional<WindowQuota> q;
     Color accent;
     double progress = 1.0;
+    double lowThreshold = 20.0;
 };
 
 static Graphics &measureScratchGraphics() {
@@ -420,6 +429,10 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
         RectF cell(curX, area.Y + 1.f * sc, w, area.Height - 2.f * sc);
         RectF txt = cell;
         Color acc = sl.accent;
+        std::optional<Color> warnInk = (!stale && sl.q)
+            ? thresholdValueColor(sl.q->remaining, sl.lowThreshold, s.warnColoring, light)
+            : std::nullopt;
+        Color numInk = stale ? acc : warnInk.value_or(ink);
         curX += w;
 
         if (s.style == "gauges") {
@@ -434,7 +447,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
                               RectF(ring.X + 3 * sc, ring.Y + 3 * sc, ring.Width - 6 * sc, ring.Height - 6 * sc),
                               9.5f * sc, stale ? acc : ink, true);
             txt = RectF(ring.GetRight() + 4.5f * sc, cell.Y, std::max(1.f, cell.GetRight() - ring.GetRight() - 4.5f * sc), cell.Height);
-            drawTightNumber(g, numStr, txt, 13.5f * sc, stale ? acc : ink, true, false);
+            drawTightNumber(g, numStr, txt, 13.5f * sc, numInk, true, false);
             continue;
         }
         if (s.style == "outlined") {
@@ -445,7 +458,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
             if (fill > 0) g.DrawArc(&pen, ring, -90.f, float(fill * 3.6));
             drawGlyphText(g, numStr,
                           RectF(ring.X + 2.5f * sc, ring.Y + 2.5f * sc, ring.Width - 5 * sc, ring.Height - 5 * sc),
-                          10.5f * sc, stale ? acc : ink, true);
+                          10.5f * sc, numInk, true);
             continue;
         }
         if (s.style == "badges" || s.style == "ticks") {
@@ -479,7 +492,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
             txt = RectF(bar.GetRight() + 4.f * sc, cell.Y, std::max(1.f, cell.GetRight() - bar.GetRight() - 4.f * sc), cell.Height);
         }
 
-        Color numCol = (stale || s.style == "plain") ? acc : ink;
+        Color numCol = stale ? acc : (warnInk ? *warnInk : (s.style == "plain" ? acc : ink));
         drawTightNumber(g, numStr, txt, 13.5f * sc, numCol, true,
                         s.style == "underline" || s.style == "plain");
     }
@@ -546,12 +559,7 @@ WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &a
         return {std::max(36, w), h};
     }
 
-    std::vector<BarKind> active;
-    if (s.agyEnabled) active.push_back(BarKind::Agy);
-    if (s.cdxEnabled) active.push_back(BarKind::Codex);
-    if (s.dshEnabled) active.push_back(BarKind::DeepSeek);
-    if (s.mimoEnabled) active.push_back(BarKind::MiMo);
-    if (active.empty()) active.push_back(BarKind::Agy);
+    auto active = s.orderedActiveBars();
 
     float totalW = padX;
     for (size_t i = 0; i < active.size(); ++i) {
@@ -584,9 +592,11 @@ static void drawInkAlignedText(Graphics &g, const std::wstring &text, float x, f
 }
 
 static void drawDualMoneyBlock(Graphics &g, float x, RectF area, float sc, bool light,
-                               const std::wstring &valTop, const std::wstring &valBot) {
+                               const std::wstring &valTop, const std::wstring &valBot,
+                               std::optional<Color> topValColor = std::nullopt) {
     Color ink = light ? Color(255, 18, 22, 30) : Color(255, 250, 252, 255);
     Color sub = light ? Color(255, 58, 66, 82) : Color(255, 212, 218, 232);
+    Color topValInk = topValColor.value_or(ink);
     float valFontSz = 12.4f * sc;
     float lblFontSz = 10.6f * sc;
     FontFamily zh(L"Microsoft YaHei UI"), en(L"Segoe UI");
@@ -601,7 +611,7 @@ static void drawDualMoneyBlock(Graphics &g, float x, RectF area, float sc, bool 
     float valW = std::max(1.f, area.GetRight() - valX);
 
     drawInkAlignedText(g, L"余额", x, row1Cy, labelW + 2.f, zh, lblFontSz, ink, true, lblMid);
-    drawInkAlignedText(g, valTop, valX, row1Cy, valW + 2.f, en, valFontSz, ink, true, valMid);
+    drawInkAlignedText(g, valTop, valX, row1Cy, valW + 2.f, en, valFontSz, topValInk, true, valMid);
     drawInkAlignedText(g, L"今日", x, row2Cy, labelW + 2.f, zh, lblFontSz, sub, true, lblMid);
     drawInkAlignedText(g, valBot, valX, row2Cy, valW + 2.f, en, valFontSz, sub, true, valMid);
 }
@@ -620,7 +630,11 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
         }
         auto cur = dsh.currency();
         auto bcur = dsh.billingCurrency();
-        drawDualMoneyBlock(g, x, area, sc, light, moneyLabel(dsh.primaryBalance(), cur), moneyLabel(dsh.todayCost(bcur), bcur));
+        auto bal = dsh.primaryBalance();
+        std::optional<Color> balColor = bal
+            ? thresholdValueColor(double(*bal) / double(MoneyScale), s.notifyDshLowThreshold, s.warnColoring, light)
+            : std::nullopt;
+        drawDualMoneyBlock(g, x, area, sc, light, moneyLabel(bal, cur), moneyLabel(dsh.todayCost(bcur), bcur), balColor);
         return;
     }
 
@@ -631,7 +645,10 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
             x += gs + 6.f * sc;
         }
         auto cur = mimo.displayCurrency();
-        drawDualMoneyBlock(g, x, area, sc, light, moneyLabel(mimo.totalAvailable, cur), moneyLabel(mimo.todayCost, cur));
+        std::optional<Color> balColor = mimo.totalAvailable
+            ? thresholdValueColor(double(*mimo.totalAvailable) / double(MoneyScale), s.notifyMimoLowThreshold, s.warnColoring, light)
+            : std::nullopt;
+        drawDualMoneyBlock(g, x, area, sc, light, moneyLabel(mimo.totalAvailable, cur), moneyLabel(mimo.todayCost, cur), balColor);
         return;
     }
 
@@ -649,18 +666,18 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
         stale = agy.stale(s.agyInterval);
         if (s.agyShow5h)
             slots.push_back({true, agy.gemini5h, slotAccentColor(s.agy5hColor, true, agy.gemini5h, s.warnColoring, stale),
-                             anim.progress(anim.agy5hStart, nowMs)});
+                             anim.progress(anim.agy5hStart, nowMs), double(s.notifyAgyLow5hThreshold)});
         if (s.agyShow7d)
             slots.push_back({false, agy.gemini7d, slotAccentColor(s.agy7dColor, false, agy.gemini7d, s.warnColoring, stale),
-                             anim.progress(anim.agy7dStart, nowMs)});
+                             anim.progress(anim.agy7dStart, nowMs), double(s.notifyAgyLow7dThreshold)});
     } else {
         stale = cdx.stale(s.cdxInterval);
         if (s.cdxHourVisible(cdx))
             slots.push_back({true, cdx.hour, slotAccentColor(s.cdx5hColor, true, cdx.hour, s.warnColoring, stale),
-                             anim.progress(anim.cdx5hStart, nowMs)});
+                             anim.progress(anim.cdx5hStart, nowMs), double(s.notifyCdxLow5hThreshold)});
         if (s.cdxWeekVisible(cdx))
             slots.push_back({false, cdx.week, slotAccentColor(s.cdx7dColor, false, cdx.week, s.warnColoring, stale),
-                             anim.progress(anim.cdx7dStart, nowMs)});
+                             anim.progress(anim.cdx7dStart, nowMs), double(s.notifyCdxLow7dThreshold)});
     }
     drawQuotaSlots(g, RectF(x, area.Y, std::max(1.f, area.GetRight() - x), area.Height), slots, s, light, stale);
 }
@@ -700,12 +717,7 @@ void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
                             s, agy, cdx, dsh, mimo, anim, nowMs, lightInk);
             return;
         }
-        std::vector<BarKind> active;
-        if (s.agyEnabled) active.push_back(BarKind::Agy);
-        if (s.cdxEnabled) active.push_back(BarKind::Codex);
-        if (s.dshEnabled) active.push_back(BarKind::DeepSeek);
-        if (s.mimoEnabled) active.push_back(BarKind::MiMo);
-        if (active.empty()) active.push_back(BarKind::Agy);
+        auto active = s.orderedActiveBars();
 
         float cx = pad;
         Pen divPen(lightInk ? Color(55, 30, 41, 59) : Color(55, 255, 255, 255), 1.f);

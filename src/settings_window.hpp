@@ -8,8 +8,16 @@ struct SettingsWindow {
     HWND window = nullptr;
     HWND tokenEdit = nullptr;
     HWND mimoKeyEdit = nullptr;
+    HWND agy5hThreshEdit = nullptr;
+    HWND agy7dThreshEdit = nullptr;
+    HWND cdx5hThreshEdit = nullptr;
+    HWND cdx7dThreshEdit = nullptr;
     HWND dshThreshEdit = nullptr;
     HWND mimoThreshEdit = nullptr;
+    RECT agy5hThreshRect{};
+    RECT agy7dThreshRect{};
+    RECT cdx5hThreshRect{};
+    RECT cdx7dThreshRect{};
     RECT dshThreshRect{};
     RECT mimoThreshRect{};
     HFONT editFont = nullptr;
@@ -31,9 +39,10 @@ struct SettingsWindow {
     int64_t animPreviewStart = -1;
 
     // Data Statistics (Page 3) interactive states
-    int statsPlatform = 0;      // 0:AGY 1:Codex 2:DeepSeek 3:MiMo
+    int statsPlatform = -1;     // -1:总览 0:AGY 1:Codex 2:DeepSeek 3:MiMo
     int statsRange = 7;         // 7 or 30
     bool statsQuotaMode = false;// false:Token, true:Quota% (for AGY/CDX)
+    bool statsOverviewTokenMode = false; // false:API花费对比(DS+MiMo), true:Token消耗对比(AGY+CDX)
     int statsSelectedDay = -1;  // selected bar index in [0..statsRange-1], or -1 for range summary
 
     // One-click browser token state + MiMo key test state

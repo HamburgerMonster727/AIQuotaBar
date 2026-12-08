@@ -161,19 +161,25 @@ void NotificationEngine::resetPrefix(const std::string &prefix) {
 
 void NotificationEngine::checkWindow(const std::string &key, const std::wstring &modelName, bool is5h,
                                      const std::optional<WindowQuota> &q, bool allowReset, bool allowLow,
-                                     bool onlyIfUsed, int64_t now, std::vector<ToastEvent> &out) {
+                                     double threshold, bool onlyIfUsed, int64_t now, std::vector<ToastEvent> &out) {
     if (!q) return;
     auto &tr = tracks_[key];
     double rem = q->remaining;
     int64_t rst = q->resetsAt;
+    double th = std::clamp(threshold, 1.0, 99.0);
 
     if (!tr.initialized) {
         tr.initialized = true;
         tr.lastRemaining = rem;
         tr.minInCycle = rem;
         tr.lastResetsAt = rst;
+        tr.lastThreshold = th;
         return;
     }
+    if (tr.lastThreshold >= 0.0 && std::abs(th - tr.lastThreshold) > 0.01) {
+        tr.lowAlertedReset = -1;
+    }
+    tr.lastThreshold = th;
 
     // Detect cycle reset (either resetsAt jumped forward or old reset passed & quota restored to >= 99%)
     bool cycleAdvanced = (rst > 0 && tr.lastResetsAt > 0 && rst > tr.lastResetsAt + 300) ||
@@ -202,22 +208,22 @@ void NotificationEngine::checkWindow(const std::string &key, const std::wstring 
     }
 
     tr.minInCycle = std::min(tr.minInCycle, rem);
-    double threshold = is5h ? 20.0 : 10.0;
     int64_t cycleId = rst > 0 ? rst : 1;
 
-    // Low-quota threshold crossing: strictly > threshold -> <= threshold, once per cycle
-    if (allowLow && tr.lastRemaining > threshold && rem <= threshold && tr.lowAlertedReset != cycleId) {
+    // Low-quota threshold crossing: strictly > th -> <= th, once per cycle
+    if (allowLow && tr.lastRemaining > th && rem <= th && tr.lowAlertedReset != cycleId) {
         ToastEvent ev;
         ev.tag = key + "_low";
-        ev.urgent = !is5h;
+        ev.urgent = !is5h || rem <= 0.0;
         ev.title = modelName + (is5h ? L" · 5 小时额度偏低" : L" · 每周额度即将耗尽");
         int pctInt = int(std::lround(rem));
+        int thInt = int(std::lround(th));
         if (is5h) {
-            ev.body = L"剩余 " + std::to_wstring(pctInt) + L"% · 距离重置 " +
-                      formatShortCountdown(rst, now) +
+            ev.body = L"剩余 " + std::to_wstring(pctInt) + L"%（预警线 " + std::to_wstring(thInt) +
+                      L"%）· 距离重置 " + formatShortCountdown(rst, now) +
                       (rst > 0 ? L"（" + formatLocalTime(rst, false).substr(0, 5) + L"）" : L"");
         } else {
-            ev.body = L"每周剩余仅 " + std::to_wstring(pctInt) + L"%" +
+            ev.body = L"每周剩余仅 " + std::to_wstring(pctInt) + L"%（预警线 " + std::to_wstring(thInt) + L"%）" +
                       (rst > 0 ? L" · 下周重置 " + formatLocalTime(rst, true) : L"");
         }
         out.push_back(std::move(ev));
@@ -240,13 +246,17 @@ std::vector<ToastEvent> NotificationEngine::observeAgy(const AgyState &a, const 
 
     bool en = s.notifyEnabled;
     checkWindow("agy_gem_5h", L"Gemini", true, a.gemini5h,
-                en && s.notifyGeminiReset, en && s.notifyLow5h, s.notifyOnlyIfUsed, now, out);
+                en && s.notifyGeminiReset, en && s.notifyAgyLow5h, double(s.notifyAgyLow5hThreshold),
+                s.notifyOnlyIfUsed, now, out);
     checkWindow("agy_gem_7d", L"Gemini", false, a.gemini7d,
-                en && s.notifyGeminiReset, en && s.notifyLow7d, s.notifyOnlyIfUsed, now, out);
+                en && s.notifyGeminiReset, en && s.notifyAgyLow7d, double(s.notifyAgyLow7dThreshold),
+                s.notifyOnlyIfUsed, now, out);
     checkWindow("agy_cla_5h", L"Claude", true, a.claude5h,
-                en && s.notifyClaudeReset, en && s.notifyLow5h, s.notifyOnlyIfUsed, now, out);
+                en && s.notifyClaudeReset, en && s.notifyAgyLow5h, double(s.notifyAgyLow5hThreshold),
+                s.notifyOnlyIfUsed, now, out);
     checkWindow("agy_cla_7d", L"Claude", false, a.claude7d,
-                en && s.notifyClaudeReset, en && s.notifyLow7d, s.notifyOnlyIfUsed, now, out);
+                en && s.notifyClaudeReset, en && s.notifyAgyLow7d, double(s.notifyAgyLow7dThreshold),
+                s.notifyOnlyIfUsed, now, out);
     return out;
 }
 
@@ -265,9 +275,11 @@ std::vector<ToastEvent> NotificationEngine::observeCodex(const CodexState &c, co
 
     bool en = s.notifyEnabled;
     checkWindow("cdx_5h", L"Codex", true, c.hour,
-                en && s.notifyCodexReset, en && s.notifyLow5h, s.notifyOnlyIfUsed, now, out);
+                en && s.notifyCodexReset, en && s.notifyCdxLow5h, double(s.notifyCdxLow5hThreshold),
+                s.notifyOnlyIfUsed, now, out);
     checkWindow("cdx_7d", L"Codex", false, c.week,
-                en && s.notifyCodexReset, en && s.notifyLow7d, s.notifyOnlyIfUsed, now, out);
+                en && s.notifyCodexReset, en && s.notifyCdxLow7d, double(s.notifyCdxLow7dThreshold),
+                s.notifyOnlyIfUsed, now, out);
 
     // Codex Reset Card notifications (real-time detection on every refresh)
     const auto &rc = c.resetCards;
@@ -479,6 +491,29 @@ void registerAppUserModelId() {
                        DWORD((iconPath.size() + 1) * sizeof(wchar_t)));
         RegCloseKey(key);
     }
+}
+
+bool isNotificationMuted(const Settings &s, bool isFullscreen, bool isZeroBalance, int localHour) {
+    if (s.notifyMuteFullscreen && isFullscreen) {
+        if (!(isZeroBalance && s.notifyQuietAllowZero)) return true;
+    }
+    if (s.notifyQuietEnabled) {
+        if (isZeroBalance && s.notifyQuietAllowZero) return false;
+        int h = localHour;
+        if (h < 0 || h > 23) {
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            h = int(st.wHour);
+        }
+        int start = std::clamp(s.notifyQuietStartHour, 0, 23);
+        int end = std::clamp(s.notifyQuietEndHour, 0, 23);
+        bool inQuiet = false;
+        if (start == end) inQuiet = false;
+        else if (start < end) inQuiet = (h >= start && h < end);
+        else inQuiet = (h >= start || h < end); // overnight wrap (e.g. 23 -> 08)
+        if (inQuiet) return true;
+    }
+    return false;
 }
 
 bool sendWin11Toast(HWND trayOwner, UINT trayId, const ToastEvent &ev) {

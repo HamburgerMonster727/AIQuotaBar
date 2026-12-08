@@ -54,6 +54,7 @@ class NotificationEngine {
         int64_t lastResetsAt = 0;
         int64_t lowAlertedReset = -1;
         int64_t resetAlertedReset = -1;
+        double lastThreshold = -1.0;
     };
     struct BalanceTrack {
         bool lowAlerted = false;
@@ -76,7 +77,7 @@ class NotificationEngine {
     void resetPrefix(const std::string &prefix);
     void checkWindow(const std::string &key, const std::wstring &modelName, bool is5h,
                      const std::optional<WindowQuota> &q, bool allowReset, bool allowLow,
-                     bool onlyIfUsed, int64_t now, std::vector<ToastEvent> &out);
+                     double threshold, bool onlyIfUsed, int64_t now, std::vector<ToastEvent> &out);
 
 public:
     void rebaselineOnWake();
@@ -85,6 +86,9 @@ public:
     std::vector<ToastEvent> observeDeepSeek(const DeepSeekState &d, const Settings &s, int64_t now = utcNow());
     std::vector<ToastEvent> observeMiMo(const MiMoState &m, const Settings &s, int64_t now = utcNow());
 };
+
+// Do Not Disturb filter helper (fullscreen + quiet hours with optional ¥0.00 bypass)
+bool isNotificationMuted(const Settings &s, bool isFullscreen, bool isZeroBalance, int localHour = -1);
 
 // Native Windows 11 Notification Center delivery
 void registerAppUserModelId();

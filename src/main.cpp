@@ -317,9 +317,9 @@ int runSelfTests(std::ostream &out) {
     // 10. Test DeepSeek & MiMo customizable low-balance Win11 alerts + anti-spam + recharge reset + v1.0 version
     {
         Settings s;
-        check(std::wstring(AppVersion) == L"1.0" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
+        check(std::wstring(AppVersion) == L"1.1" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
               std::abs(s.notifyDshLowThreshold - 5.0) < 0.001 && std::abs(s.notifyMimoLowThreshold - 5.0) < 0.001,
-              "AppVersion is v1.0 and DS/MiMo balance alerts default to 5.0 RMB");
+              "AppVersion is v1.1 and DS/MiMo balance alerts default to 5.0 RMB");
         s.dshEnabled = true; s.mimoEnabled = true;
         s.notifyDshLowThreshold = 10.0; s.notifyMimoLowThreshold = 5.0;
         auto sRt = Settings::fromJson(s.toJson());
@@ -369,6 +369,50 @@ int runSelfTests(std::ostream &out) {
         s.mimoEnabled = false;
         mm.totalAvailable = 0;
         check(ne.observeMiMo(mm, s, t0 + 120).empty(), "MiMo disabled bar suppresses balance alerts");
+    }
+
+    // 10. Custom AGY/Codex low-quota thresholds + Do Not Disturb + Module Order
+    {
+        Settings s;
+        s.moduleOrder = {"mimo", "dsh", "invalid", "mimo", "agy"};
+        s.sanitizeModuleOrder();
+        check(s.moduleOrder.size() == 4 && s.moduleOrder[0] == "mimo" && s.moduleOrder[1] == "dsh" &&
+              s.moduleOrder[2] == "agy" && s.moduleOrder[3] == "cdx",
+              "moduleOrder sanitizes duplicates/invalid and appends missing modules");
+
+        s.agyEnabled = true; s.cdxEnabled = false; s.dshEnabled = true; s.mimoEnabled = true;
+        auto ord = s.orderedActiveBars();
+        check(ord.size() == 3 && ord[0] == BarKind::MiMo && ord[1] == BarKind::DeepSeek && ord[2] == BarKind::Agy,
+              "orderedActiveBars respects custom order and skips disabled modules");
+
+        // Custom AGY 5h threshold = 35%
+        NotificationEngine ne;
+        s.notifyEnabled = true;
+        s.notifyAgyLow5h = true; s.notifyAgyLow5hThreshold = 35;
+        int64_t t0 = 1796630400;
+        AgyState a;
+        a.updatedAt = t0; a.error.clear(); a.accountKey = "acc1";
+        a.gemini5h = WindowQuota{40.0, t0 + 7200, 300};
+        check(ne.observeAgy(a, s, t0).empty(), "AGY baseline at 40% emits no alert");
+        a.gemini5h->remaining = 32.0;
+        auto ev = ne.observeAgy(a, s, t0 + 60);
+        check(ev.size() == 1 && ev[0].tag == "agy_gem_5h_low",
+              "AGY drop below custom 35% threshold fires low-quota alert");
+
+        // Do Not Disturb (fullscreen + overnight quiet hours + ¥0.00 bypass)
+        s.notifyMuteFullscreen = true;
+        s.notifyQuietEnabled = true;
+        s.notifyQuietStartHour = 23;
+        s.notifyQuietEndHour = 8;
+        s.notifyQuietAllowZero = true;
+        check(isNotificationMuted(s, true, false, 14), "DND mutes normal alerts during fullscreen");
+        check(!isNotificationMuted(s, true, true, 14), "DND allows ¥0.00 alert when bypass is enabled");
+        check(isNotificationMuted(s, false, false, 23), "DND mutes at 23:00 (start of overnight quiet hours)");
+        check(isNotificationMuted(s, false, false, 3), "DND mutes at 03:00 (inside overnight quiet hours)");
+        check(!isNotificationMuted(s, false, false, 8), "DND unmutes at 08:00 (end of overnight quiet hours)");
+        check(!isNotificationMuted(s, false, true, 2), "DND allows ¥0.00 alert during quiet hours when bypass is enabled");
+        s.notifyQuietAllowZero = false;
+        check(isNotificationMuted(s, false, true, 2), "DND mutes ¥0.00 alert during quiet hours when bypass is disabled");
     }
 
     out << (failed == 0 ? "ALL SELF-TESTS PASSED\n" : "SELF-TESTS FAILED\n");

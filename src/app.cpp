@@ -1102,9 +1102,14 @@ void Application::openSettings(HMONITOR mon, int page) {
 
 void Application::fireToasts(const std::vector<ToastEvent> &events) {
     if (events.empty()) return;
+    bool isFs = settings.notifyMuteFullscreen && (fullscreenMon != nullptr || foregroundFullscreenMonitor() != nullptr);
     bool wasEmpty = toastQueue.empty();
-    for (const auto &ev : events) toastQueue.push_back(ev);
-    if (wasEmpty) {
+    for (const auto &ev : events) {
+        bool isZero = (ev.tag == "dsh_balance_zero" || ev.tag == "mimo_balance_zero");
+        if (isNotificationMuted(settings, isFs, isZero)) continue;
+        toastQueue.push_back(ev);
+    }
+    if (wasEmpty && !toastQueue.empty()) {
         flushToastQueue();
     }
 }

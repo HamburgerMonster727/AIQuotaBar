@@ -158,7 +158,7 @@ void parseMiMoBillingDailyJson(MiMoState &state, const json &value, int64_t now)
 
 static std::pair<int, std::string> mimoHttpGet(const std::wstring &path, const std::string &apiKey,
                                                std::atomic<bool> &stop) {
-    HINTERNET sess = WinHttpOpen(L"AIQuotaBar/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET sess = WinHttpOpen(L"AIQuotaBar/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!sess) return {0, "WinHttpOpen failed"};
     WinHttpSetTimeouts(sess, 6000, 6000, 8000, 10000);

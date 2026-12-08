@@ -238,6 +238,13 @@ Settings Settings::fromJson(const json &j) {
         }
     }
 
+    if (j.contains("moduleOrder") && j["moduleOrder"].is_array()) {
+        s.moduleOrder.clear();
+        for (auto &m : j["moduleOrder"])
+            if (m.is_string()) s.moduleOrder.push_back(m.get<std::string>());
+    }
+    s.sanitizeModuleOrder();
+
     s.displayMode = jStr(j, "displayMode", "all");
     if (j.contains("displays") && j["displays"].is_array()) {
         for (auto &d : j["displays"])
@@ -259,6 +266,14 @@ Settings Settings::fromJson(const json &j) {
     s.notifyOnlyIfUsed = jBool(j, "notifyOnlyIfUsed", true);
     s.notifyLow5h = jBool(j, "notifyLow5h", true);
     s.notifyLow7d = jBool(j, "notifyLow7d", true);
+    s.notifyAgyLow5h = jBool(j, "notifyAgyLow5h", s.notifyLow5h);
+    s.notifyAgyLow5hThreshold = jInt(j, "notifyAgyLow5hThreshold", 20, 1, 99);
+    s.notifyAgyLow7d = jBool(j, "notifyAgyLow7d", s.notifyLow7d);
+    s.notifyAgyLow7dThreshold = jInt(j, "notifyAgyLow7dThreshold", 10, 1, 99);
+    s.notifyCdxLow5h = jBool(j, "notifyCdxLow5h", s.notifyLow5h);
+    s.notifyCdxLow5hThreshold = jInt(j, "notifyCdxLow5hThreshold", 20, 1, 99);
+    s.notifyCdxLow7d = jBool(j, "notifyCdxLow7d", s.notifyLow7d);
+    s.notifyCdxLow7dThreshold = jInt(j, "notifyCdxLow7dThreshold", 10, 1, 99);
     s.notifyCardAdded = jBool(j, "notifyCardAdded", true);
     s.notifyCardTomorrow = jBool(j, "notifyCardTomorrow", true);
     s.notifyCardOneHour = jBool(j, "notifyCardOneHour", true);
@@ -266,6 +281,11 @@ Settings Settings::fromJson(const json &j) {
     s.notifyDshLowThreshold = std::clamp(jDbl(j, "notifyDshLowThreshold", 5.0, 0.01, 99999.0), 0.01, 99999.0);
     s.notifyMimoLowBalance = jBool(j, "notifyMimoLowBalance", true);
     s.notifyMimoLowThreshold = std::clamp(jDbl(j, "notifyMimoLowThreshold", 5.0, 0.01, 99999.0), 0.01, 99999.0);
+    s.notifyMuteFullscreen = jBool(j, "notifyMuteFullscreen", true);
+    s.notifyQuietEnabled = jBool(j, "notifyQuietEnabled", false);
+    s.notifyQuietStartHour = jInt(j, "notifyQuietStartHour", 23, 0, 23);
+    s.notifyQuietEndHour = jInt(j, "notifyQuietEndHour", 8, 0, 23);
+    s.notifyQuietAllowZero = jBool(j, "notifyQuietAllowZero", true);
 
     s.agyEnabled = jBool(j, "agyEnabled", true);
     s.agyFollowApp = jBool(j, "agyFollowApp", false);
@@ -333,6 +353,7 @@ json Settings::toJson() const {
         {"showBrandIcons", showBrandIcons},
         {"letters", letters},
         {"stylePrefs", sp},
+        {"moduleOrder", moduleOrder},
         {"displayMode", displayMode},
         {"displays", displays},
         {"avoidIcons", avoidIcons},
@@ -344,8 +365,16 @@ json Settings::toJson() const {
         {"notifyClaudeReset", notifyClaudeReset},
         {"notifyCodexReset", notifyCodexReset},
         {"notifyOnlyIfUsed", notifyOnlyIfUsed},
-        {"notifyLow5h", notifyLow5h},
-        {"notifyLow7d", notifyLow7d},
+        {"notifyLow5h", notifyAgyLow5h || notifyCdxLow5h},
+        {"notifyLow7d", notifyAgyLow7d || notifyCdxLow7d},
+        {"notifyAgyLow5h", notifyAgyLow5h},
+        {"notifyAgyLow5hThreshold", notifyAgyLow5hThreshold},
+        {"notifyAgyLow7d", notifyAgyLow7d},
+        {"notifyAgyLow7dThreshold", notifyAgyLow7dThreshold},
+        {"notifyCdxLow5h", notifyCdxLow5h},
+        {"notifyCdxLow5hThreshold", notifyCdxLow5hThreshold},
+        {"notifyCdxLow7d", notifyCdxLow7d},
+        {"notifyCdxLow7dThreshold", notifyCdxLow7dThreshold},
         {"notifyCardAdded", notifyCardAdded},
         {"notifyCardTomorrow", notifyCardTomorrow},
         {"notifyCardOneHour", notifyCardOneHour},
@@ -353,6 +382,11 @@ json Settings::toJson() const {
         {"notifyDshLowThreshold", notifyDshLowThreshold},
         {"notifyMimoLowBalance", notifyMimoLowBalance},
         {"notifyMimoLowThreshold", notifyMimoLowThreshold},
+        {"notifyMuteFullscreen", notifyMuteFullscreen},
+        {"notifyQuietEnabled", notifyQuietEnabled},
+        {"notifyQuietStartHour", notifyQuietStartHour},
+        {"notifyQuietEndHour", notifyQuietEndHour},
+        {"notifyQuietAllowZero", notifyQuietAllowZero},
         {"agyEnabled", agyEnabled},
         {"agyFollowApp", agyFollowApp},
         {"agyShow5h", agyShow5h},

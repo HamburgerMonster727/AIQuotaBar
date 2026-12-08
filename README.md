@@ -1,18 +1,20 @@
 # AI Quota Bar
 
-[![Version](https://img.shields.io/badge/version-v1.1-blue.svg)](https://github.com/HamburgerMonster727/AIQuotaBar/releases)
+[![Version](https://img.shields.io/badge/version-v1.2-blue.svg)](https://github.com/HamburgerMonster727/AIQuotaBar/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%2010%20x64-0078D6.svg)](#编译与运行)
 [![Language](https://img.shields.io/badge/C%2B%2B-17%20Win32%20Native-00599C.svg)](#技术架构与实现亮点)
 
-**原生 Windows 11 任务栏 AI 额度与用量监控条（v1.1）** —— 采用纯 C++17 与 Win32 API 静态编译构建，单文件便携运行（约 2.1 MB，零外部运行时依赖），在任务栏一站式实时呈现 **Antigravity（Gemini / Claude）**、**OpenAI Codex**、**DeepSeek** 与 **小米 MiMo** 四大平台的额度余量、账户余额、重置倒计时与 7/30 日多模型消耗统计。
+**原生 Windows 11 任务栏 AI 额度与用量监控条（v1.2）** —— 采用纯 C++17 与 Win32 API 静态编译构建，单文件便携运行（约 2.15 MB，零外部运行时依赖），在任务栏一站式实时呈现 **Antigravity（Gemini / Claude）**、**OpenAI Codex**、**DeepSeek** 与 **小米 MiMo** 四大平台的额度余量、账户余额、重置倒计时与 7/30 日多模型消耗统计。
 
 ![任务栏四合一与独立拆分展示](docs/images/taskbar-bar.png)
 
-> **v1.1 新增亮点**
-> - **自定义模块排序**：外观页支持 `↑ / ↓` 自由调整 AGY / Codex / DeepSeek / MiMo 显示顺序，同步作用于合并任务栏条与悬浮详情卡。
-> - **数据统计「总览」跨平台对比**：新增「总览」视图，一键切换 **API 花费对比（DeepSeek + MiMo）** 与 **Token 消耗对比（AGY + Codex）**。
-> - **全平台独立自定义预警阈值**：AGY 5h/7d、Codex 5h/7d（`1%–99%`）与 DeepSeek / MiMo 余额预警均支持独立开关、自定义数值与快捷预设，并联动任务栏数字变色。
-> - **通知免打扰（DND）**：支持全屏静音与跨午夜静默时段（如 `23:00–08:00`），且可选放行 `¥0.00` 余额耗尽紧急通知。
+> **v1.2 新增亮点**
+> - **「外观」常驻吸顶实时预览 + 3 分组子标签**：顶部实时预览坞常驻固定，新增「模拟低额度预警」与「▶ 预览动画」；下方按「布局与排序（横向 `← / →` 卡片）」「样式与配色（7 样式胶囊对比）」「显示细节」清爽分组。
+> - **「通知」3 分组子标签重构**：拆分为「预警阈值」「重置与重置卡」「勿扰模式」，免滚动快速配置。
+> - **锁屏解锁 & 切网自动刷新**：基于 `wtsapi32` 与 `iphlpapi` 监听系统解锁和网络接口变更，休眠/切网/解锁后自动延迟刷新数据。
+> - **托盘实时摘要 Tooltip & 像素级字形居中**：悬停系统托盘图标即显示四平台实时额度/余额摘要；任务栏数字与中文标签采用实际墨迹边界视觉居中对齐。
+>
+> **v1.1 核心特性**：自定义模块排序、数据统计「总览」跨平台对比（API 花费 / Token 消耗）、全平台独立自定义预警阈值 + 联动任务栏变色、全屏与夜间免打扰（DND）及 `¥0.00` 紧急穿透。
 
 ---
 
@@ -92,7 +94,7 @@
 - **四合一合并 / 独立拆分**：默认紧凑单条嵌入任务栏，也可一键拆分为 AGY / CDX / DSH / MiMo 四个独立可拖拽小组件，并内置「最少保留 1 个激活组件」防误关保护。
 - **UIA 智能避让系统图标**：通过 Windows UI Automation 实时探测任务栏开始按钮、固定应用图标与托盘区边界，自动求解无重叠空位，配合 240ms 三次缓出动画平滑滑移。
 - **多显示器与全屏智能感知**：支持全部显示器 / 仅主屏 / 指定显示器，按「显示器 + 组件类型」分别记忆坐标；自动识别全屏游戏/视频并隐藏（智能忽略 Snipaste、PixPin、微信/QQ 截图等悬浮壳层窗口）。
-- **高可靠生命周期恢复**：监听 `TaskbarCreated` 消息，Explorer 重启后自动重建任务栏嵌入与托盘图标；系统休眠唤醒后静默重建通知基线并立即刷新数据。
+- **高可靠生命周期恢复与托盘摘要**：监听 `TaskbarCreated`（Explorer 重启自动重建）、`WM_POWERBROADCAST`（休眠唤醒静默重建通知基线）、`WM_WTSSESSION_CHANGE`（锁屏解锁自动刷新）与 IP Helper 网络接口变更（切网/重连自动刷新）；鼠标悬停系统托盘图标可实时查看四平台额度与余额摘要。
 
 ### 独立通知引擎、自定义阈值与免打扰
 
@@ -188,7 +190,7 @@ flowchart LR
 │   ├── app.hpp / .cpp          # 任务栏嵌入层、悬浮卡控制器、托盘菜单与多线程协调
 │   ├── settings_window.hpp/.cpp# 9 标签页原生毛玻璃设置窗口与交互式数据统计页面
 │   ├── app.manifest            # PerMonitorV2 DPI 感知与 Common-Controls v6 清单
-│   ├── app.rc                  # 图标、v1.1 版本信息与内嵌品牌 PNG 资源定义
+│   ├── app.rc                  # 图标、v1.2 版本信息与内嵌品牌 PNG 资源定义
 │   └── vendor/
 │       ├── json.hpp            # nlohmann/json 单头文件 JSON 库
 │       └── LICENSE-json.txt
@@ -260,4 +262,4 @@ Get-Content .\artifacts\self-test.log
 - **完整更新日志**：请参阅 [CHANGELOG.md](CHANGELOG.md)。
 - **第三方依赖**：
   - [nlohmann/json](https://github.com/nlohmann/json)（MIT License，源码见 [src/vendor/LICENSE-json.txt](src/vendor/LICENSE-json.txt)）
-  - 其余全部基于 Windows 原生系统库（`gdiplus`、`dwmapi`、`comctl32`、`uiautomation`、`winhttp`、`credui` 等）构建。
+  - 其余全部基于 Windows 原生系统库（`gdiplus`、`dwmapi`、`comctl32`、`uiautomation`、`winhttp`、`credui`、`wtsapi32`、`iphlpapi` 等）构建。

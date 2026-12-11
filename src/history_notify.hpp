@@ -2,6 +2,7 @@
 #include "core.hpp"
 #include "deepseek.hpp"
 #include "mimo.hpp"
+#include "minimax.hpp"
 
 namespace aqb {
 
@@ -32,11 +33,12 @@ public:
     void clear();
     void observeAgy(const AgyState &a, int64_t now = utcNow());
     void observeCodex(const CodexState &c, int64_t now = utcNow());
+    void observeMiniMax(const MiniMaxState &m, int64_t now = utcNow());
     const HistorySeries *find(const std::string &id) const;
     void seedMock(int64_t now = utcNow());
 };
 
-enum class ToastIconKind { App, DeepSeek, MiMo };
+enum class ToastIconKind { App, DeepSeek, MiMo, MiniMax };
 
 struct ToastEvent {
     std::wstring title;
@@ -64,6 +66,7 @@ class NotificationEngine {
 
     std::string agyAccount_;
     std::string cdxAccount_;
+    std::string mmxAccount_;
     std::map<std::string, WindowTrack> tracks_;
     BalanceTrack dshBalance_;
     BalanceTrack mimoBalance_;
@@ -83,6 +86,7 @@ public:
     void rebaselineOnWake();
     std::vector<ToastEvent> observeAgy(const AgyState &a, const Settings &s, int64_t now = utcNow());
     std::vector<ToastEvent> observeCodex(const CodexState &c, const Settings &s, int64_t now = utcNow());
+    std::vector<ToastEvent> observeMiniMax(const MiniMaxState &m, const Settings &s, int64_t now = utcNow());
     std::vector<ToastEvent> observeDeepSeek(const DeepSeekState &d, const Settings &s, int64_t now = utcNow());
     std::vector<ToastEvent> observeMiMo(const MiMoState &m, const Settings &s, int64_t now = utcNow());
 };

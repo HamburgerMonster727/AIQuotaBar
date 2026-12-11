@@ -27,6 +27,7 @@ static const char *barKindTag(BarKind k) {
         case BarKind::Merged: return "merged";
         case BarKind::Agy: return "agy";
         case BarKind::Codex: return "cdx";
+        case BarKind::MiniMax: return "mmx";
         case BarKind::DeepSeek: return "dsh";
         case BarKind::MiMo: return "mimo";
     }
@@ -77,7 +78,7 @@ void TaskbarOverlay::measure(bool resetPos) {
     HWND barHwnd = host ? host : taskbarWindowForMonitor(monitor.handle);
     bool hasBar = barHwnd && GetWindowRect(barHwnd, &bar);
     int availH = hasBar ? (bar.bottom - bar.top) : int(48 * monitor.dpi / 96.0);
-    layout = measureBarWidget(kind, app->settings, app->agy, app->cdx, app->dsh, app->mimo, monitor.dpi, availH);
+    layout = measureBarWidget(kind, app->settings, app->agy, app->cdx, app->mmx, app->dsh, app->mimo, monitor.dpi, availH);
 
     if (resetPos || !placed) {
         auto it = app->settings.savedPositions.find(posKey());
@@ -86,8 +87,9 @@ void TaskbarOverlay::measure(bool resetPos) {
         } else {
             int offset = int(16 * monitor.dpi / 96.0);
             if (kind == BarKind::Codex) offset += int(170 * monitor.dpi / 96.0);
-            else if (kind == BarKind::DeepSeek) offset += int(340 * monitor.dpi / 96.0);
-            else if (kind == BarKind::MiMo) offset += int(480 * monitor.dpi / 96.0);
+            else if (kind == BarKind::MiniMax) offset += int(340 * monitor.dpi / 96.0);
+            else if (kind == BarKind::DeepSeek) offset += int(510 * monitor.dpi / 96.0);
+            else if (kind == BarKind::MiMo) offset += int(650 * monitor.dpi / 96.0);
             x = monitor.bounds.left + offset;
         }
     }
@@ -204,7 +206,7 @@ void TaskbarOverlay::render() {
     int w = std::max(1, layout.width), h = std::max(1, layout.height);
     if (!surface || surface->width != w || surface->height != h)
         surface = std::make_unique<Surface>(w, h);
-    paintBarWidget(*surface, kind, app->settings, app->agy, app->cdx, app->dsh, app->mimo,
+    paintBarWidget(*surface, kind, app->settings, app->agy, app->cdx, app->mmx, app->dsh, app->mimo,
                    app->anim, int64_t(GetTickCount64()), monitor.dpi, hover);
     POINT pos{visualX, y};
     if (host) ScreenToClient(host, &pos);
@@ -336,13 +338,13 @@ void FlyoutController::showFor(TaskbarOverlay *ov) {
 
 void FlyoutController::refreshLayoutAndPaint(bool forceBackdrop) {
     if (!window || !visible) return;
-    FlyoutViewState vs{showGuardToast, agyScroll, cdxScroll, dshScroll, mimoScroll,
-                       agySelectedDay, cdxSelectedDay, dshSelectedDay, mimoSelectedDay, hoverTarget};
+    FlyoutViewState vs{showGuardToast, agyScroll, cdxScroll, mmxScroll, dshScroll, mimoScroll,
+                       agySelectedDay, cdxSelectedDay, mmxSelectedDay, dshSelectedDay, mimoSelectedDay, hoverTarget};
     int margin = int(10 * anchorMonitor.dpi / 96.0);
     int maxWorkH = std::max(int(260 * anchorMonitor.dpi / 96.0),
                             int(anchorMonitor.work.bottom - anchorMonitor.work.top) - margin * 2);
-    auto metrics = measureFlyout(focusedKind, app->settings, app->agy, app->cdx, app->dsh, app->mimo,
-                                 app->agyStats, app->cdxStats, vs, anchorMonitor.dpi, maxWorkH);
+    auto metrics = measureFlyout(focusedKind, app->settings, app->agy, app->cdx, app->mmx, app->dsh, app->mimo,
+                                 app->agyStats, app->cdxStats, app->mmxStats, vs, anchorMonitor.dpi, maxWorkH);
     int w = metrics.width, h = metrics.height;
     int centerX = (anchorRect.left + anchorRect.right) / 2;
     int left = std::clamp(centerX - w / 2, int(anchorMonitor.bounds.left) + margin,
@@ -365,8 +367,8 @@ void FlyoutController::refreshLayoutAndPaint(bool forceBackdrop) {
 
     if (!surface || surface->width != w || surface->height != h)
         surface = std::make_unique<Surface>(w, h);
-    paintFlyout(*surface, backdrop, focusedKind, app->settings, app->agy, app->cdx, app->dsh, app->mimo,
-                app->agyStats, app->cdxStats, vs, anchorMonitor.dpi, hits);
+    paintFlyout(*surface, backdrop, focusedKind, app->settings, app->agy, app->cdx, app->mmx, app->dsh, app->mimo,
+                app->agyStats, app->cdxStats, app->mmxStats, vs, anchorMonitor.dpi, hits);
     InvalidateRect(window, nullptr, FALSE);
     UpdateWindow(window);
 }
@@ -411,6 +413,7 @@ void FlyoutController::handleHover(POINT pt) {
     int next = 0;
     if (PtInRect(&hits.chipAgy, pt)) next = 1;
     else if (PtInRect(&hits.chipCdx, pt)) next = 2;
+    else if (PtInRect(&hits.chipMmx, pt)) next = 9;
     else if (PtInRect(&hits.chipDsh, pt)) next = 3;
     else if (PtInRect(&hits.chipMimo, pt)) next = 7;
     else if (PtInRect(&hits.mergeSplitBtn, pt)) next = 4;
@@ -423,10 +426,12 @@ void FlyoutController::handleHover(POINT pt) {
     else if (PtInRect(&hits.cdxDetailBtn, pt)) next = 50;
     else if (PtInRect(&hits.cdxMetricTokBtn, pt)) next = 51;
     else if (PtInRect(&hits.cdxMetricPctBtn, pt)) next = 52;
+    else if (PtInRect(&hits.mmxDetailBtn, pt)) next = 70;
     else {
         for (int i = 0; i < 7; ++i) {
             if (PtInRect(&hits.agyBars[size_t(i)], pt)) { next = 40 + i; break; }
             if (PtInRect(&hits.cdxBars[size_t(i)], pt)) { next = 60 + i; break; }
+            if (PtInRect(&hits.mmxBars[size_t(i)], pt)) { next = 80 + i; break; }
             if (PtInRect(&hits.dshBars[size_t(i)], pt)) { next = 10 + i; break; }
             if (PtInRect(&hits.mimoBars[size_t(i)], pt)) { next = 20 + i; break; }
         }
@@ -457,6 +462,16 @@ void FlyoutController::handleClick(POINT pt) {
             return;
         }
         app->toggleBarFromFlyout(BarKind::Codex);
+        return;
+    }
+    if (PtInRect(&hits.chipMmx, pt)) {
+        if (!app->settings.canToggleOff(BarKind::MiniMax)) {
+            showGuardToast = true;
+            guardToastUntil = GetTickCount64() + 2600;
+            refreshLayoutAndPaint();
+            return;
+        }
+        app->toggleBarFromFlyout(BarKind::MiniMax);
         return;
     }
     if (PtInRect(&hits.chipDsh, pt)) {
@@ -507,6 +522,10 @@ void FlyoutController::handleClick(POINT pt) {
         app->setCdxStatsMetricFromFlyout("pct");
         return;
     }
+    if (PtInRect(&hits.mmxDetailBtn, pt)) {
+        app->toggleMmxDetailFromFlyout();
+        return;
+    }
     if (PtInRect(&hits.dshDetailBtn, pt)) {
         app->toggleDshDetailFromFlyout();
         return;
@@ -536,6 +555,19 @@ void FlyoutController::handleClick(POINT pt) {
                 if (focusedKind == BarKind::Merged) app->collapseOtherFlyoutDetails(BarKind::Codex);
                 if (!app->settings.cdxDetailOpen) {
                     app->settings.cdxDetailOpen = true;
+                    app->settings.save();
+                }
+            }
+            refreshLayoutAndPaint();
+            return;
+        }
+        if (PtInRect(&hits.mmxBars[size_t(i)], pt)) {
+            mmxSelectedDay = (mmxSelectedDay == i) ? -1 : i;
+            mmxScroll = 0;
+            if (mmxSelectedDay >= 0) {
+                if (focusedKind == BarKind::Merged) app->collapseOtherFlyoutDetails(BarKind::MiniMax);
+                if (!app->settings.mmxDetailOpen) {
+                    app->settings.mmxDetailOpen = true;
                     app->settings.save();
                 }
             }
@@ -584,6 +616,11 @@ void FlyoutController::handleWheel(int delta, POINT pt) {
     }
     if (hits.cdxMaxScroll > 0 && PtInRect(&hits.cdxScrollArea, pt)) {
         cdxScroll = std::clamp(cdxScroll + (delta < 0 ? step : -step), 0, hits.cdxMaxScroll);
+        refreshLayoutAndPaint();
+        return;
+    }
+    if (hits.mmxMaxScroll > 0 && PtInRect(&hits.mmxScrollArea, pt)) {
+        mmxScroll = std::clamp(mmxScroll + (delta < 0 ? step : -step), 0, hits.mmxMaxScroll);
         refreshLayoutAndPaint();
         return;
     }
@@ -682,8 +719,10 @@ Application::Application(bool mock) : mockMode(mock) {
         int64_t now = utcNow();
         agy = makeMockAgyState(now);
         cdx = makeMockCodexState(now);
+        mmx = makeMockMiniMaxState(now);
         agyStats = LocalUsageTracker::makeMockAgyStats(now);
         cdxStats = LocalUsageTracker::makeMockCodexStats(now);
+        mmxStats = LocalUsageTracker::makeMockMiniMaxStats(now);
         dsh.day = beijingDay(now);
         dsh.balances = {{"CNY", int64_t(13.66 * MoneyScale)}};
         dsh.costs = {{"CNY", int64_t(0.35 * MoneyScale)}};
@@ -701,6 +740,7 @@ Application::Application(bool mock) : mockMode(mock) {
         int64_t now = utcNow();
         if (settings.agyEnabled && settings.agyShowStats) agyStats = usageTracker.scanAgy(now);
         if (settings.cdxEnabled && settings.cdxShowStats) cdxStats = usageTracker.scanCodex(now);
+        mmxStats = usageTracker.buildMiniMaxStats(now);
     }
 }
 
@@ -733,6 +773,7 @@ void Application::start() {
 
         agyThread = std::thread(&Application::runAgyWorker, this);
         cdxThread = std::thread(&Application::runCodexWorker, this);
+        mmxThread = std::thread(&Application::runMiniMaxWorker, this);
         dshThread = std::thread(&Application::runDeepSeekWorker, this);
         mimoThread = std::thread(&Application::runMiMoWorker, this);
     }
@@ -747,6 +788,7 @@ void Application::stop() {
     if (localStatsThread.joinable()) localStatsThread.join();
     if (agyThread.joinable()) agyThread.join();
     if (cdxThread.joinable()) cdxThread.join();
+    if (mmxThread.joinable()) mmxThread.join();
     if (dshThread.joinable()) dshThread.join();
     if (mimoThread.joinable()) mimoThread.join();
     if (uiaThread.joinable()) uiaThread.join();
@@ -782,20 +824,22 @@ void Application::rebuildOverlays() {
 
     bool agyVis = settings.agyEnabled && (!settings.agyFollowApp || agyProcessRunning());
     bool cdxVis = settings.cdxEnabled && (!settings.cdxFollowApp || codexProcessRunning());
+    bool mmxVis = settings.mmxEnabled;
     bool dshVis = settings.dshEnabled && (!settings.dshFollowHarness || harnessProcessRunning());
     bool mimoVis = settings.mimoEnabled;
-    int visCount = int(agyVis) + int(cdxVis) + int(dshVis) + int(mimoVis);
+    int visCount = int(agyVis) + int(cdxVis) + int(mmxVis) + int(dshVis) + int(mimoVis);
     if (visCount == 0) return;
 
     auto mons = selectedMonitors(settings);
     for (auto &m : mons) {
         if (settings.merged || visCount == 1) {
             BarKind k = settings.merged ? BarKind::Merged
-                                        : (agyVis ? BarKind::Agy : (cdxVis ? BarKind::Codex : (dshVis ? BarKind::DeepSeek : BarKind::MiMo)));
+                                        : (agyVis ? BarKind::Agy : (cdxVis ? BarKind::Codex : (mmxVis ? BarKind::MiniMax : (dshVis ? BarKind::DeepSeek : BarKind::MiMo))));
             overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, k));
         } else {
             if (agyVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::Agy));
             if (cdxVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::Codex));
+            if (mmxVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::MiniMax));
             if (dshVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::DeepSeek));
             if (mimoVis) overlays.push_back(std::make_unique<TaskbarOverlay>(this, m, BarKind::MiMo));
         }
@@ -917,6 +961,7 @@ void Application::refreshAll(bool immediate) {
         if (immediate) {
             agyRefreshReq = true;
             cdxRefreshReq = true;
+            mmxRefreshReq = true;
             dshRefreshReq = true;
             mimoRefreshReq = true;
         }
@@ -933,11 +978,12 @@ void Application::applySettings(const Settings &next, bool saveDisk) {
         std::lock_guard<std::mutex> lk(mu);
         settings = cleaned;
         ++generation;
-        agyRefreshReq = cdxRefreshReq = dshRefreshReq = mimoRefreshReq = true;
+        agyRefreshReq = cdxRefreshReq = mmxRefreshReq = dshRefreshReq = mimoRefreshReq = true;
     }
     if (saveDisk) settings.save();
     if (!settings.agyShowStats && flyout) flyout->agySelectedDay = -1;
     if (!settings.cdxShowStats && flyout) flyout->cdxSelectedDay = -1;
+    if (!settings.mmxShowStats && flyout) flyout->mmxSelectedDay = -1;
     if (!mockMode && (turnOnAgyStats || turnOnCdxStats)) {
         refreshLocalStatsAsync(turnOnAgyStats, turnOnCdxStats);
     }
@@ -954,6 +1000,7 @@ void Application::toggleBarFromFlyout(BarKind kind) {
     if (!next.canToggleOff(kind)) return;
     if (kind == BarKind::Agy) next.agyEnabled = !next.agyEnabled;
     else if (kind == BarKind::Codex) next.cdxEnabled = !next.cdxEnabled;
+    else if (kind == BarKind::MiniMax) next.mmxEnabled = !next.mmxEnabled;
     else if (kind == BarKind::DeepSeek) next.dshEnabled = !next.dshEnabled;
     else if (kind == BarKind::MiMo) next.mimoEnabled = !next.mimoEnabled;
     next.ensureAtLeastOne();
@@ -977,6 +1024,10 @@ void Application::collapseOtherFlyoutDetails(BarKind keep) {
     if (keep != BarKind::Codex) {
         settings.cdxDetailOpen = false;
         if (flyout) { flyout->cdxSelectedDay = -1; flyout->cdxScroll = 0; }
+    }
+    if (keep != BarKind::MiniMax) {
+        settings.mmxDetailOpen = false;
+        if (flyout) { flyout->mmxSelectedDay = -1; flyout->mmxScroll = 0; }
     }
     if (keep != BarKind::DeepSeek) {
         settings.dshDetailOpen = false;
@@ -1008,6 +1059,18 @@ void Application::toggleCdxDetailFromFlyout() {
     if (flyout && flyout->visible) {
         flyout->cdxScroll = 0;
         if (!settings.cdxDetailOpen) flyout->cdxSelectedDay = -1;
+        flyout->refreshLayoutAndPaint();
+    }
+}
+
+void Application::toggleMmxDetailFromFlyout() {
+    bool opening = !settings.mmxDetailOpen;
+    if (opening && flyout && flyout->focusedKind == BarKind::Merged) collapseOtherFlyoutDetails(BarKind::MiniMax);
+    settings.mmxDetailOpen = opening;
+    settings.save();
+    if (flyout && flyout->visible) {
+        flyout->mmxScroll = 0;
+        if (!settings.mmxDetailOpen) flyout->mmxSelectedDay = -1;
         flyout->refreshLayoutAndPaint();
     }
 }
@@ -1185,6 +1248,7 @@ void Application::portableUninstall() {
     setStartup(false);
     saveDeepSeekCredential("");
     saveMiMoCredential("");
+    saveMiniMaxApiKey("");
     configureAgyStatusLineHook(false);
     auto exe = executablePath().wstring();
     auto dataDir = dataDirectory().wstring();
@@ -1229,6 +1293,10 @@ void Application::updateTrayTooltip(bool force) {
     if (settings.cdxEnabled) {
         if (!line2.empty()) line2 += L" · ";
         line2 += L"CDX " + fmtPct(cdx.hour) + L"/" + fmtPct(cdx.week);
+    }
+    if (settings.mmxEnabled) {
+        if (!line2.empty()) line2 += L" · ";
+        line2 += L"MMX " + fmtPct(mmx.hour) + L"/" + fmtPct(mmx.week);
     }
     std::wstring line3;
     if (settings.dshEnabled) {
@@ -1417,6 +1485,39 @@ void Application::runCodexWorker() {
         std::unique_lock<std::mutex> lk(mu);
         cv.wait_for(lk, std::chrono::milliseconds(1000), [&] {
             return stopping.load() || cdxRefreshReq || gen != generation;
+        });
+    }
+}
+
+void Application::runMiniMaxWorker() {
+    while (!stopping) {
+        Settings cfg;
+        int gen = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            cfg = settings; gen = generation; mmxRefreshReq = false;
+        }
+        if (!cfg.mmxEnabled) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || mmxRefreshReq || gen != generation; });
+            continue;
+        }
+        std::string apiKey = minimaxApiKey();
+        if (apiKey.empty()) {
+            auto *heap = new MiniMaxState();
+            heap->error = L"请在「MiniMax」设置页填入 M Plan API Key";
+            if (!PostMessageW(controller, MsgMiniMaxUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return stopping.load() || mmxRefreshReq || gen != generation; });
+            continue;
+        }
+        auto st = readMiniMax(apiKey, cfg.mmxRegion, stopping);
+        auto *heap = new MiniMaxState(std::move(st));
+        if (!PostMessageW(controller, MsgMiniMaxUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
+
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait_for(lk, std::chrono::seconds(cfg.mmxInterval), [&] {
+            return stopping.load() || mmxRefreshReq || gen != generation;
         });
     }
 }
@@ -1676,6 +1777,34 @@ LRESULT CALLBACK Application::controllerProc(HWND h, UINT msg, WPARAM wp, LPARAM
                 self->fireToasts(self->notifier.observeMiMo(self->mimo, self->settings));
                 self->layoutOverlays();
                 for (auto &o : self->overlays) o->render();
+                self->updateTrayTooltip();
+                if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
+                if (self->settingsWin) self->settingsWin->refreshLiveViews();
+            }
+            return 0;
+        }
+        case MsgMiniMaxUpdate: {
+            std::unique_ptr<MiniMaxState> st(reinterpret_cast<MiniMaxState *>(lp));
+            if (st) {
+                bool valid = st->error.empty() && (st->hour || st->week);
+                if (valid || self->mmx.updatedAt == 0) {
+                    self->mmx = *st;
+                } else {
+                    self->mmx.error = st->error;
+                }
+                self->history.observeMiniMax(self->mmx);
+                self->usageTracker.observeMiniMax(self->mmx);
+                self->mmxStats = self->usageTracker.buildMiniMaxStats(utcNow());
+                self->anim.observeMmx(self->mmx.hour, self->mmx.week, self->settings.pref().animate, int64_t(GetTickCount64()));
+                self->fireToasts(self->notifier.observeMiniMax(self->mmx, self->settings));
+                bool widthChanged = false;
+                for (auto &o : self->overlays) {
+                    int prevW = o->layout.width;
+                    o->measure();
+                    if (o->layout.width != prevW) widthChanged = true;
+                }
+                if (widthChanged) self->layoutOverlays();
+                for (auto &o : self->overlays) { o->render(); o->ensureAnimTimer(); }
                 self->updateTrayTooltip();
                 if (self->flyout && self->flyout->visible) self->flyout->refreshLayoutAndPaint();
                 if (self->settingsWin) self->settingsWin->refreshLiveViews();

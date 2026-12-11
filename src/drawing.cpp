@@ -254,6 +254,7 @@ struct BrandIconCache {
     Bitmap *codexLight = nullptr;
     Bitmap *deepseek = nullptr;
     Bitmap *mimo = nullptr;
+    Bitmap *minimax = nullptr;
     Bitmap *scratchBmp = nullptr;
     Graphics *scratchGr = nullptr;
     bool loaded = false;
@@ -292,6 +293,7 @@ void ensureBrandIcons() {
     gBrandIcons.codexLight = loadEmbeddedPng(103);
     gBrandIcons.deepseek = loadEmbeddedPng(104);
     gBrandIcons.mimo = loadEmbeddedPng(105);
+    gBrandIcons.minimax = loadEmbeddedPng(106);
 }
 
 void drawCachedIcon(Graphics &g, Bitmap *bmp, RectF b, bool active) {
@@ -319,6 +321,7 @@ void releaseBrandIcons() {
     delete gBrandIcons.codexLight; gBrandIcons.codexLight = nullptr;
     delete gBrandIcons.deepseek; gBrandIcons.deepseek = nullptr;
     delete gBrandIcons.mimo; gBrandIcons.mimo = nullptr;
+    delete gBrandIcons.minimax; gBrandIcons.minimax = nullptr;
     delete gBrandIcons.scratchGr; gBrandIcons.scratchGr = nullptr;
     delete gBrandIcons.scratchBmp; gBrandIcons.scratchBmp = nullptr;
     gBrandIcons.loaded = false;
@@ -342,6 +345,11 @@ void drawDeepSeekGlyph(Graphics &g, RectF b, bool active, bool /*lightBg*/) {
 void drawMiMoGlyph(Graphics &g, RectF b, bool active, bool /*lightBg*/) {
     ensureBrandIcons();
     drawCachedIcon(g, gBrandIcons.mimo, b, active);
+}
+
+void drawMiniMaxGlyph(Graphics &g, RectF b, bool active, bool /*lightBg*/) {
+    ensureBrandIcons();
+    drawCachedIcon(g, gBrandIcons.minimax, b, active);
 }
 
 // ============================================================================
@@ -511,7 +519,7 @@ static void drawQuotaSlots(Graphics &g, RectF area, const std::vector<QuotaSlot>
 }
 
 static float measurePieceWidthF(Graphics &g, BarKind piece, const Settings &s, const AgyState &agy,
-                                const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo, float sc) {
+                                const CodexState &cdx, const MiniMaxState &mmx, const DeepSeekState &dsh, const MiMoState &mimo, float sc) {
     if (piece == BarKind::DeepSeek || piece == BarKind::MiMo) {
         bool showIc = s.showBrandIcons;
         float iconW = showIc ? (16.f + 6.f) * sc : 0.f;
@@ -542,6 +550,10 @@ static float measurePieceWidthF(Graphics &g, BarKind piece, const Settings &s, c
         if (s.agyShow5h) nums.push_back(numberLabel(agy.gemini5h, pct));
         if (s.agyShow7d) nums.push_back(numberLabel(agy.gemini7d, pct));
         if (nums.empty()) nums.push_back(numberLabel(agy.gemini5h, pct));
+    } else if (piece == BarKind::MiniMax) {
+        if (s.mmxShow5h && !mmx.weekOnlyPlan()) nums.push_back(numberLabel(mmx.hour, pct));
+        if (s.mmxShow7d) nums.push_back(numberLabel(mmx.week, pct));
+        if (nums.empty()) nums.push_back(numberLabel(mmx.week ? mmx.week : mmx.hour, pct));
     } else {
         if (s.cdxHourVisible(cdx)) nums.push_back(numberLabel(cdx.hour, pct));
         if (s.cdxWeekVisible(cdx)) nums.push_back(numberLabel(cdx.week, pct));
@@ -556,7 +568,7 @@ static float measurePieceWidthF(Graphics &g, BarKind piece, const Settings &s, c
 }
 
 WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &agy,
-                              const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                              const CodexState &cdx, const MiniMaxState &mmx, const DeepSeekState &dsh, const MiMoState &mimo,
                               int dpi, int taskbarHeight) {
     double scale = s.scale * dpi / 96.0;
     int maxH = std::max(24, taskbarHeight - 6);
@@ -567,7 +579,7 @@ WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &a
     Graphics &mg = measureScratchGraphics();
 
     if (kind != BarKind::Merged) {
-        int w = int(std::ceil(padX + measurePieceWidthF(mg, kind, s, agy, cdx, dsh, mimo, sc)));
+        int w = int(std::ceil(padX + measurePieceWidthF(mg, kind, s, agy, cdx, mmx, dsh, mimo, sc)));
         return {std::max(36, w), h};
     }
 
@@ -576,7 +588,7 @@ WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &a
     float totalW = padX;
     for (size_t i = 0; i < active.size(); ++i) {
         if (i > 0) totalW += divW;
-        totalW += measurePieceWidthF(mg, active[i], s, agy, cdx, dsh, mimo, sc);
+        totalW += measurePieceWidthF(mg, active[i], s, agy, cdx, mmx, dsh, mimo, sc);
     }
     return {std::max(44, int(std::ceil(totalW))), h};
 }
@@ -620,7 +632,7 @@ static void drawDualMoneyBlock(Graphics &g, float x, RectF area, float sc, bool 
 }
 
 static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                            const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx, const DeepSeekState &dsh, const MiMoState &mimo,
                             const SlotAnim &anim, int64_t nowMs, bool light) {
     float sc = area.Height / 30.f;
     float x = area.X;
@@ -659,6 +671,7 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
         float gs = 16.f * sc;
         RectF gr(x, area.Y + (area.Height - gs) * 0.5f, gs, gs);
         if (piece == BarKind::Agy) drawAgyGlyph(g, gr, true, light);
+        else if (piece == BarKind::MiniMax) drawMiniMaxGlyph(g, gr, true, light);
         else drawCodexGlyph(g, gr, true, light);
         x += gs + 6.f * sc;
     }
@@ -673,6 +686,17 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
         if (s.agyShow7d)
             slots.push_back({false, agy.gemini7d, slotAccentColor(s.agy7dColor, false, agy.gemini7d, s.warnColoring, stale),
                              anim.progress(anim.agy7dStart, nowMs), double(s.notifyAgyLow7dThreshold)});
+    } else if (piece == BarKind::MiniMax) {
+        stale = mmx.stale(s.mmxInterval);
+        if (s.mmxShow5h && !mmx.weekOnlyPlan())
+            slots.push_back({true, mmx.hour, slotAccentColor(s.mmx5hColor, true, mmx.hour, s.warnColoring, stale),
+                             anim.progress(anim.mmx5hStart, nowMs), double(s.notifyMmxLow5hThreshold)});
+        if (s.mmxShow7d)
+            slots.push_back({false, mmx.week, slotAccentColor(s.mmx7dColor, false, mmx.week, s.warnColoring, stale),
+                             anim.progress(anim.mmx7dStart, nowMs), double(s.notifyMmxLow7dThreshold)});
+        if (slots.empty())
+            slots.push_back({false, mmx.week ? mmx.week : mmx.hour, slotAccentColor(s.mmx7dColor, false, mmx.week, s.warnColoring, stale),
+                             anim.progress(anim.mmx7dStart, nowMs), double(s.notifyMmxLow7dThreshold)});
     } else {
         stale = cdx.stale(s.cdxInterval);
         if (s.cdxHourVisible(cdx))
@@ -686,7 +710,7 @@ static void drawSinglePiece(Graphics &g, BarKind piece, RectF area, const Settin
 }
 
 void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
-                    const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                    const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx, const DeepSeekState &dsh, const MiMoState &mimo,
                     const SlotAnim &anim, int64_t nowMs, int /*dpi*/, bool hover, bool previewMode) {
     Graphics g(surf.bitmap.get());
     g.Clear(Color(1, 0, 0, 0)); // alpha=1 ensures Win32 hit-testing across full widget rect
@@ -717,7 +741,7 @@ void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
 
         if (kind != BarKind::Merged) {
             drawSinglePiece(tg, kind, RectF(pad, 1.f, float(surf.width) - 2.f * pad, innerH),
-                            s, agy, cdx, dsh, mimo, anim, nowMs, lightInk);
+                            s, agy, cdx, mmx, dsh, mimo, anim, nowMs, lightInk);
             return;
         }
         auto active = s.orderedActiveBars();
@@ -730,8 +754,8 @@ void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
                 tg.DrawLine(&divPen, dx, float(surf.height) * 0.22f, dx, float(surf.height) * 0.78f);
                 cx += divW;
             }
-            float pw = measurePieceWidthF(tg, active[i], s, agy, cdx, dsh, mimo, sc);
-            drawSinglePiece(tg, active[i], RectF(cx, 1.f, pw, innerH), s, agy, cdx, dsh, mimo, anim, nowMs, lightInk);
+            float pw = measurePieceWidthF(tg, active[i], s, agy, cdx, mmx, dsh, mimo, sc);
+            drawSinglePiece(tg, active[i], RectF(cx, 1.f, pw, innerH), s, agy, cdx, mmx, dsh, mimo, anim, nowMs, lightInk);
             cx += pw;
         }
     };
@@ -777,13 +801,23 @@ static void drawProgressBar(Graphics &g, RectF r, double pct, Color track, Color
     }
 }
 
+static std::wstring fmtQuotaDelta(double v) {
+    int iv = int(std::lround(v));
+    return iv > 0 ? (L"-" + std::to_wstring(iv) + L"%") : L"0%";
+}
+
+static std::wstring fmtDayQuotaDetailPrefix(const std::wstring &dayLabel) {
+    if (!dayLabel.empty() && dayLabel.back() < 128) return dayLabel + L" 额度明细";
+    return dayLabel + L"额度明细";
+}
+
 static int localDetailAreaHeight(bool expanded, bool isTokens, const LocalPlatformStats &stats, int selectedDay,
                                  bool isAgy, double fScale) {
     if (!expanded) return 0;
     auto px = [&](double v) { return int(std::lround(v * fScale)); };
     if (!isTokens) {
-        // Quota% mode: 2 compact rows for AGY (Gemini/Claude), 1-2 rows for Codex
-        return px(16 + (isAgy ? 54 : 44));
+        // Quota% mode: 2 unified 3-slot cards for AGY (Gemini/Claude), 1 card for Codex/MiniMax
+        return px(16 + (isAgy ? 80 : 44));
     }
     const auto &models = (selectedDay >= 0 && selectedDay < 7)
         ? stats.days30[size_t(23 + selectedDay)].models
@@ -792,14 +826,17 @@ static int localDetailAreaHeight(bool expanded, bool isTokens, const LocalPlatfo
 }
 
 FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                            const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx,
+                            const DeepSeekState &dsh, const MiMoState &mimo,
                             const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                            const LocalPlatformStats &mmxStats,
                             const FlyoutViewState &vs, int dpi, int maxWorkHeight) {
     double fScale = std::clamp(s.flyoutScale, 0.7, 1.4) * dpi / 96.0;
     auto px = [&](double v) { return int(std::lround(v * fScale)); };
     bool showAll = (focusedKind == BarKind::Merged);
     bool showAgy = showAll ? s.agyEnabled : (focusedKind == BarKind::Agy);
     bool showCdx = showAll ? s.cdxEnabled : (focusedKind == BarKind::Codex);
+    bool showMmx = showAll ? s.mmxEnabled : (focusedKind == BarKind::MiniMax);
     bool showDsh = showAll ? s.dshEnabled : (focusedKind == BarKind::DeepSeek);
     bool showMimo = showAll ? s.mimoEnabled : (focusedKind == BarKind::MiMo);
 
@@ -828,6 +865,14 @@ FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
         }
         h += baseH;
     }
+    if (showMmx) {
+        int baseH = px(34 + 48 + 12);
+        if (s.mmxShowStats) {
+            bool expanded = (!showAll) || s.mmxDetailOpen;
+            baseH += px(72) + localDetailAreaHeight(expanded, false, mmxStats, vs.mmxSelectedDay, false, fScale);
+        }
+        h += baseH;
+    }
     if (showDsh) {
         bool expanded = (!showAll) || s.dshDetailOpen;
         const auto &rows = (vs.dshSelectedDay >= 0 && vs.dshSelectedDay < 7) ? dsh.modelsByDay[size_t(vs.dshSelectedDay)] : dsh.models;
@@ -847,8 +892,10 @@ FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
 }
 
 void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, const Settings &s,
-                 const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                 const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx,
+                 const DeepSeekState &dsh, const MiMoState &mimo,
                  const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                 const LocalPlatformStats &mmxStats,
                  const FlyoutViewState &vs, int dpi, FlyoutHitMap &hits) {
     bool showGuardToast = vs.showGuardToast;
     int dshScroll = vs.dshScroll, mimoScroll = vs.mimoScroll;
@@ -892,23 +939,25 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         Color edge = on ? Color(135, accent.GetR(), accent.GetG(), accent.GetB()) : pal.border;
         drawPanel(g, r, px(6), fill, edge);
 
-        RectF gr(r.X + px(6), r.Y + (r.Height - px(14)) * 0.5f, px(14), px(14));
+        RectF gr(r.X + px(5), r.Y + (r.Height - px(13.5)) * 0.5f, px(13.5), px(13.5));
         if (k == BarKind::Agy) drawAgyGlyph(g, gr, on, !dark);
         else if (k == BarKind::Codex) drawCodexGlyph(g, gr, on, !dark);
+        else if (k == BarKind::MiniMax) drawMiniMaxGlyph(g, gr, on, !dark);
         else if (k == BarKind::DeepSeek) drawDeepSeekGlyph(g, gr, on, !dark);
         else drawMiMoGlyph(g, gr, on, !dark);
 
         std::wstring text = lbl + (locked ? L" *" : L"");
-        drawUiText(g, text, RectF(gr.GetRight() + px(4), r.Y, r.GetRight() - gr.GetRight() - px(5), r.Height),
-                   px(11.5), on ? pal.ink : pal.muted, on, false);
+        drawUiText(g, text, RectF(gr.GetRight() + px(3.5), r.Y, r.GetRight() - gr.GetRight() - px(4), r.Height),
+                   px(11.0), on ? pal.ink : pal.muted, on, false);
         outRect = {LONG(r.X), LONG(r.Y), LONG(r.GetRight()), LONG(r.GetBottom())};
-        cx += cw + px(5);
+        cx += cw + px(4);
     };
 
-    drawChip(BarKind::Agy, L"AGY", s.agyEnabled, Color(255, 96, 165, 250), 1, hits.chipAgy, 58.0);
-    drawChip(BarKind::Codex, L"CDX", s.cdxEnabled, Color(255, 52, 211, 153), 2, hits.chipCdx, 58.0);
-    drawChip(BarKind::DeepSeek, L"DSH", s.dshEnabled, Color(255, 56, 189, 248), 3, hits.chipDsh, 58.0);
-    drawChip(BarKind::MiMo, L"MiMo", s.mimoEnabled, Color(255, 255, 105, 0), 7, hits.chipMimo, 66.0);
+    drawChip(BarKind::Agy, L"AGY", s.agyEnabled, Color(255, 96, 165, 250), 1, hits.chipAgy, 53.0);
+    drawChip(BarKind::Codex, L"CDX", s.cdxEnabled, Color(255, 52, 211, 153), 2, hits.chipCdx, 53.0);
+    drawChip(BarKind::MiniMax, L"MMX", s.mmxEnabled, Color(255, 244, 63, 94), 9, hits.chipMmx, 56.0);
+    drawChip(BarKind::DeepSeek, L"DSH", s.dshEnabled, Color(255, 56, 189, 248), 3, hits.chipDsh, 53.0);
+    drawChip(BarKind::MiMo, L"MiMo", s.mimoEnabled, Color(255, 255, 105, 0), 7, hits.chipMimo, 60.0);
 
     // Merge / Split button on right with crisp GDI+ vector icon
     bool canSplit = activeCnt >= 2;
@@ -972,6 +1021,7 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
     bool showAll = (focusedKind == BarKind::Merged);
     bool showAgy = showAll ? s.agyEnabled : (focusedKind == BarKind::Agy);
     bool showCdx = showAll ? s.cdxEnabled : (focusedKind == BarKind::Codex);
+    bool showMmx = showAll ? s.mmxEnabled : (focusedKind == BarKind::MiniMax);
     bool showDsh = showAll ? s.dshEnabled : (focusedKind == BarKind::DeepSeek);
     bool showMimo = showAll ? s.mimoEnabled : (focusedKind == BarKind::MiMo);
     Color trackCol = dark ? Color(44, 255, 255, 255) : Color(36, 15, 23, 42);
@@ -1018,8 +1068,8 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         Color claudeTxt = dark ? Color(255, 252, 211, 77) : Color(255, 194, 65, 12);
 
         std::wstring capStr = isAgy
-            ? (isTok ? L"近 7 日 Token（蓝=Gemini · 橙=Claude）" : L"近 7 日周额度消耗（蓝=Gemini · 橙=Claude）")
-            : (isTok ? L"近 7 日 Token（~/.codex/sessions）" : L"近 7 日周额度消耗（日志 + 本地采样）");
+            ? (isTok ? L"近 7 日 Token（蓝=Gemini · 橙=Claude）" : L"近 7 日额度消耗（蓝=Gemini · 橙=Claude）")
+            : (isTok ? L"近 7 日 Token（本地会话日志）" : L"近 7 日额度消耗（日志 + 本地采样）");
         drawUiText(g, capStr, RectF(card.X + px(10), iy, segR.X - card.X - px(14), segH),
                    px(9.6), pal.muted, false, false);
 
@@ -1114,15 +1164,14 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         if (selBucket) {
             if (isTok) {
                 double qSum = selBucket->quota7dA + selBucket->quota7dB;
-                capTxt = selBucket->label + L" Token 明细 · 当日周额度 -" +
-                         std::to_wstring(int(std::lround(qSum))) + L"%（再点同柱回汇总）";
+                capTxt = selBucket->label + L" Token 明细 · 周额度 " + fmtQuotaDelta(qSum) + L"（再点同柱返回 7 日汇总）";
             } else {
-                capTxt = selBucket->label + L" 额度消耗 · Token " +
-                         formatTokensCompact(selBucket->totalTokens) + L"（再点同柱回汇总）";
+                capTxt = fmtDayQuotaDetailPrefix(selBucket->label) + L" · Token " +
+                         formatTokensCompact(selBucket->totalTokens) + L"（再点同柱返回 7 日汇总）";
             }
         } else {
             capTxt = isTok ? L"近 7 日 Token 汇总（点击上方柱子查看单日）"
-                           : L"近 7 日周额度消耗汇总（点击上方柱子查看单日）";
+                           : L"近 7 日额度消耗汇总（点击上方柱子查看单日）";
         }
         drawUiText(g, capTxt, RectF(card.X + px(10), iy, card.Width - px(20), px(13)),
                    px(9.6), selBucket ? accentTxt : pal.muted, selBucket != nullptr, false);
@@ -1132,13 +1181,17 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
         outScrollArea = {LONG(listR.X), LONG(listR.Y), LONG(listR.GetRight()), LONG(listR.GetBottom())};
 
         if (!isTok) {
-            // Quota% breakdown rows
+            // Quota% breakdown rows — unified 3-slot card (top-left name, top-right primary quota, bottom-left 5h + count)
             double g7 = 0, c7 = 0, g5 = 0, c5 = 0;
-            int64_t sess = 0, tokSum = 0;
+            int64_t sess = 0, gemReq = 0, claReq = 0;
             if (selBucket) {
                 g7 = selBucket->quota7dA; c7 = selBucket->quota7dB;
                 g5 = selBucket->quota5hA; c5 = selBucket->quota5hB;
-                sess = selBucket->count; tokSum = selBucket->totalTokens;
+                sess = selBucket->count;
+                for (const auto &m : selBucket->models) {
+                    if (m.isClaudeGroup) claReq += m.count;
+                    else gemReq += m.count;
+                }
             } else {
                 for (int i = 23; i < 30; ++i) {
                     g7 += stats.days30[size_t(i)].quota7dA;
@@ -1146,29 +1199,31 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
                     g5 += stats.days30[size_t(i)].quota5hA;
                     c5 += stats.days30[size_t(i)].quota5hB;
                     sess += stats.days30[size_t(i)].count;
-                    tokSum += stats.days30[size_t(i)].totalTokens;
+                }
+                for (const auto &m : stats.models7) {
+                    if (m.isClaudeGroup) claReq += m.count;
+                    else gemReq += m.count;
                 }
             }
+            auto drawQuota3Slot = [&](RectF r, const std::wstring &name, Color nameCol,
+                                      const std::wstring &rightMain, const std::wstring &subLeft) {
+                fillRound(g, r, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                drawUiText(g, name, RectF(r.X + px(6), r.Y + px(2), r.Width * 0.56f, px(15)), px(10.8), nameCol, true, false);
+                drawUiText(g, rightMain, RectF(r.X + r.Width * 0.52f, r.Y + px(2), r.Width * 0.48f - px(6), px(15)),
+                           px(10.3), pal.ink, false, false, true);
+                drawUiText(g, subLeft, RectF(r.X + px(6), r.Y + px(18), r.Width - px(12), px(14)), px(10), pal.muted, false, false);
+            };
             if (isAgy) {
-                RectF r1(listR.X, listR.Y, listR.Width, px(22));
-                RectF r2(listR.X, listR.Y + px(25), listR.Width, px(22));
-                fillRound(g, r1, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
-                fillRound(g, r2, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
-                drawUiText(g, L"Gemini 模型组", RectF(r1.X + px(6), r1.Y, r1.Width * 0.45f, r1.Height), px(10.5), accentTxt, true, false);
-                drawUiText(g, L"周额度 -" + std::to_wstring(int(std::lround(g7))) + L"% · 5h 累计 -" + std::to_wstring(int(std::lround(g5))) + L"%",
-                           RectF(r1.X + r1.Width * 0.40f, r1.Y, r1.Width * 0.60f - px(6), r1.Height), px(10.2), pal.ink, false, false, true);
-                drawUiText(g, L"Claude / GPT 组", RectF(r2.X + px(6), r2.Y, r2.Width * 0.45f, r2.Height), px(10.5), claudeTxt, true, false);
-                drawUiText(g, L"周额度 -" + std::to_wstring(int(std::lround(c7))) + L"% · 5h 累计 -" + std::to_wstring(int(std::lround(c5))) + L"%",
-                           RectF(r2.X + r2.Width * 0.40f, r2.Y, r2.Width * 0.60f - px(6), r2.Height), px(10.2), pal.ink, false, false, true);
+                RectF r1(listR.X, listR.Y, listR.Width, px(34));
+                RectF r2(listR.X, listR.Y + px(38), listR.Width, px(34));
+                drawQuota3Slot(r1, L"Gemini 组", accentTxt, L"周额度 " + fmtQuotaDelta(g7),
+                               L"5h 累计 " + fmtQuotaDelta(g5) + L" · " + std::to_wstring(gemReq) + L" 次请求");
+                drawQuota3Slot(r2, L"Claude / GPT 组", claudeTxt, L"周额度 " + fmtQuotaDelta(c7),
+                               L"5h 累计 " + fmtQuotaDelta(c5) + L" · " + std::to_wstring(claReq) + L" 次请求");
             } else {
                 RectF r1(listR.X, listR.Y, listR.Width, px(36));
-                fillRound(g, r1, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
-                drawUiText(g, L"Codex 周额度消耗 -" + std::to_wstring(int(std::lround(g7))) + L"%",
-                           RectF(r1.X + px(6), r1.Y + px(2), r1.Width * 0.62f, px(15)), px(10.8), accentTxt, true, false);
-                drawUiText(g, std::to_wstring(sess) + L" 次会话",
-                           RectF(r1.X + r1.Width * 0.62f, r1.Y + px(2), r1.Width * 0.38f - px(6), px(15)), px(10.2), pal.ink, false, false, true);
-                drawUiText(g, L"5 小时窗口累计 -" + std::to_wstring(int(std::lround(g5))) + L"% · 同期 Token " + formatTokensCompact(tokSum),
-                           RectF(r1.X + px(6), r1.Y + px(18), r1.Width - px(12), px(14)), px(10), pal.muted, false, false);
+                drawQuota3Slot(r1, L"Codex", accentTxt, L"周额度 " + fmtQuotaDelta(g7),
+                               L"5h 累计 " + fmtQuotaDelta(g5) + L" · " + std::to_wstring(sess) + L" 次会话");
             }
             return;
         }
@@ -1195,7 +1250,7 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
                 drawUiText(g, wide(m.name), RectF(mr.X + px(6), mr.Y + px(2), mr.Width * 0.58f, px(14)),
                            px(10.8), nameCol, true, false);
                 std::wstring rightStat = formatTokensCompact(m.total) + L" · " + std::to_wstring(m.count) +
-                                         (isAgy ? L" 次" : L" 会话");
+                                         (isAgy ? L" 次请求" : L" 次会话");
                 drawUiText(g, rightStat, RectF(mr.X + mr.Width * 0.54f, mr.Y + px(2), mr.Width * 0.46f - px(6), px(14)),
                            px(10.3), pal.ink, false, false, true);
                 std::wstring subRow = L"新输入 " + formatTokensCompact(m.freshInput) +
@@ -1389,6 +1444,141 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
                                   cdxStats, vs.cdxSelectedDay, vs.cdxScroll, 51, 52, 60,
                                   hits.cdxMetricTokBtn, hits.cdxMetricPctBtn, hits.cdxBars,
                                   hits.cdxScrollArea, hits.cdxMaxScroll);
+        }
+        y += cardH + px(8);
+    }
+
+    // =========================================================================
+    // 3b. MiniMax (M Plan) Block (Mirrors Codex: 5h & 7d + Reset Cards + 7d Stats)
+    // =========================================================================
+    if (showMmx) {
+        bool mmxExpanded = s.mmxShowStats && ((!showAll) || s.mmxDetailOpen);
+        int mmxDetailH = s.mmxShowStats ? localDetailAreaHeight(mmxExpanded, false, mmxStats, vs.mmxSelectedDay, false, fScale) : 0;
+        float baseH = px(32 + 48 + 6);
+        float cardH = baseH + (s.mmxShowStats ? (px(72) + float(mmxDetailH)) : 0.f);
+        RectF card(pad, y, W - 2 * pad, cardH);
+        drawPanel(g, card, px(8), pal.card, pal.border);
+
+        float iy = card.Y + px(8);
+        drawMiniMaxGlyph(g, RectF(card.X + px(10), iy + px(0.5), px(15), px(15)), true, !dark);
+        drawUiText(g, L"MiniMax", RectF(card.X + px(29), iy, px(64), px(17)), px(12.5), pal.ink, true, false);
+        std::string mmxPlanStr = (s.mmxPlanBadge == "none") ? std::string()
+                               : (s.mmxPlanBadge == "auto" ? mmx.plan : s.mmxPlanBadge);
+        if (!mmxPlanStr.empty()) {
+            std::wstring mmxPlan = wide(mmxPlanStr);
+            float bw = std::max(px(42), measureUiText(g, mmxPlan, px(10.5), true) + px(14));
+            RectF badge(card.X + px(92), iy + px(1), bw, px(16));
+            drawPanel(g, badge, px(4), dark ? Color(42, 244, 63, 94) : Color(32, 225, 29, 72),
+                      dark ? Color(85, 251, 113, 133) : Color(110, 225, 29, 72));
+            drawUiText(g, mmxPlan, badge, px(10.5),
+                       dark ? Color(255, 254, 205, 211) : Color(255, 159, 18, 57), true, true);
+        }
+        float rightEdge = card.GetRight() - px(10);
+        if (s.mmxShowStats && showAll) {
+            float btnW = px(52);
+            RectF br(rightEdge - btnW, iy, btnW, px(17));
+            Color dFill = hoverTarget == 70 ? pal.active : (dark ? pal.hover : Color(28, 225, 29, 72));
+            Color dEdge = dark ? pal.border : Color(95, 225, 29, 72);
+            drawPanel(g, br, px(4), dFill, dEdge);
+            drawUiText(g, s.mmxDetailOpen ? L"收起 ▴" : L"明细 ▾", br, px(10.5),
+                       dark ? Color(255, 253, 164, 175) : Color(255, 190, 18, 60), true, true);
+            hits.mmxDetailBtn = {LONG(br.X), LONG(br.Y), LONG(br.GetRight()), LONG(br.GetBottom())};
+        }
+
+        iy += px(24);
+        if (!mmx.error.empty() && !mmx.hour && !mmx.week) {
+            drawUiText(g, mmx.error, RectF(card.X + px(10), iy, card.Width - px(20), px(34)), px(11.5), pal.warn, false, false);
+        } else {
+            Color c5 = readableAccent(slotAccentColor(s.mmx5hColor, true, mmx.hour, s.warnColoring, false), dark);
+            Color c7 = readableAccent(slotAccentColor(s.mmx7dColor, false, mmx.week, s.warnColoring, false), dark);
+            if (mmx.weekOnlyPlan()) {
+                drawQuotaCell(RectF(card.X + px(10), iy, card.Width - px(20), px(42)), L"每周", mmx.week, c7, !showAll);
+            } else {
+                float colW = (card.Width - px(32)) * 0.5f;
+                float col2X = card.X + px(10) + colW + px(12);
+                drawQuotaCell(RectF(card.X + px(10), iy, colW, px(42)), L"5 小时", mmx.hour, c5, !showAll);
+                drawQuotaCell(RectF(col2X, iy, colW, px(42)), L"每周", mmx.week, c7, !showAll);
+            }
+        }
+        if (s.mmxShowStats) {
+            float sy = card.Y + baseH - px(2);
+            g.DrawLine(&sepPen, card.X + px(10), sy, card.GetRight() - px(10), sy);
+            sy += px(5);
+
+            Color primaryA = dark ? Color(240, 244, 63, 94) : Color(235, 225, 29, 72);
+            Color pastA(dark ? 168 : 175, primaryA.GetR(), primaryA.GetG(), primaryA.GetB());
+            Color accentTxt = dark ? Color(255, 253, 164, 175) : Color(255, 190, 18, 60);
+            drawUiText(g, L"近 7 日额度消耗（套餐额度采样）", RectF(card.X + px(10), sy, card.Width - px(20), px(17)),
+                       px(9.6), pal.muted, false, false);
+
+            sy += px(21);
+
+            RectF area(card.X + px(10), sy, card.Width - px(20), px(45));
+            double peak = 0.0001;
+            for (int i = 0; i < 7; ++i) peak = std::max(peak, mmxStats.days30[size_t(23 + i)].quota7dA);
+            float topPad = px(12), botPad = px(13);
+            RectF barR(area.X, area.Y + topPad, area.Width, std::max(px(12), area.Height - topPad - botPad));
+            float gap = px(5);
+            float bw = (barR.Width - gap * 6.f) / 7.f;
+            Color idleCol = dark ? Color(36, 255, 255, 255) : Color(42, 15, 23, 42);
+            for (int i = 0; i < 7; ++i) {
+                const auto &b = mmxStats.days30[size_t(23 + i)];
+                double tot = b.quota7dA;
+                bool isToday = (i == 6);
+                bool isSel = (vs.mmxSelectedDay == i);
+                bool isHov = (hoverTarget == 80 + i);
+                float bx = barR.X + float(i) * (bw + gap);
+                RectF colBox(bx - px(2), area.Y - px(1), bw + px(4), area.Height + px(2));
+                hits.mmxBars[size_t(i)] = {LONG(colBox.X), LONG(colBox.Y), LONG(colBox.GetRight()), LONG(colBox.GetBottom())};
+                if (isSel) {
+                    drawPanel(g, colBox, px(4), Color(dark ? 38 : 26, primaryA.GetR(), primaryA.GetG(), primaryA.GetB()),
+                              Color(dark ? 135 : 145, primaryA.GetR(), primaryA.GetG(), primaryA.GetB()));
+                } else if (isHov) {
+                    fillRound(g, colBox, px(4), pal.hover);
+                }
+                float bh = (tot > 0.05) ? std::max(px(3.5), barR.Height * float(tot / peak)) : px(2.5);
+                float by = barR.GetBottom() - bh;
+                fillRound(g, RectF(bx, by, bw, bh), 2.f, tot > 0.05 ? ((isToday || isSel) ? primaryA : pastA) : idleCol);
+                if (tot > 0.05) {
+                    std::wstring topLbl = formatQuotaPctCompact(tot);
+                    if (!topLbl.empty())
+                        drawUiText(g, topLbl, RectF(bx - px(4), by - px(12), bw + px(8), px(11)),
+                                   px(9.0), (isToday || isSel) ? accentTxt : pal.secondary, (isToday || isSel), true);
+                }
+                drawUiText(g, b.label, RectF(bx - px(2), barR.GetBottom() + px(2), bw + px(4), px(11)),
+                           px(9), (isToday || isSel) ? accentTxt : pal.muted, (isToday || isSel), true);
+            }
+
+            if (mmxExpanded && mmxDetailH > 0) {
+                sy += px(47);
+                g.DrawLine(&sepPen, card.X + px(10), sy, card.GetRight() - px(10), sy);
+                sy += px(4);
+                const LocalDayBucket *selB = (vs.mmxSelectedDay >= 0 && vs.mmxSelectedDay < 7)
+                    ? &mmxStats.days30[size_t(23 + vs.mmxSelectedDay)] : nullptr;
+                std::wstring capTxt = selB
+                    ? (fmtDayQuotaDetailPrefix(selB->label) + L"（再点同柱返回 7 日汇总）")
+                    : L"近 7 日额度消耗汇总（点击上方柱子查看单日）";
+                drawUiText(g, capTxt, RectF(card.X + px(10), sy, card.Width - px(20), px(13)),
+                           px(9.6), selB ? accentTxt : pal.muted, selB != nullptr, false);
+                sy += px(15);
+
+                double q7 = 0, q5 = 0;
+                if (selB) { q7 = selB->quota7dA; q5 = selB->quota5hA; }
+                else {
+                    for (int i = 23; i < 30; ++i) {
+                        q7 += mmxStats.days30[size_t(i)].quota7dA;
+                        q5 += mmxStats.days30[size_t(i)].quota5hA;
+                    }
+                }
+                RectF r1(card.X + px(10), sy, card.Width - px(20), px(36));
+                hits.mmxScrollArea = {LONG(r1.X), LONG(r1.Y), LONG(r1.GetRight()), LONG(r1.GetBottom())};
+                fillRound(g, r1, px(5), dark ? Color(48, 0, 0, 0) : Color(18, 15, 23, 42));
+                drawUiText(g, L"MiniMax", RectF(r1.X + px(6), r1.Y + px(2), r1.Width * 0.56f, px(15)), px(10.8), accentTxt, true, false);
+                drawUiText(g, L"周额度 " + fmtQuotaDelta(q7),
+                           RectF(r1.X + r1.Width * 0.52f, r1.Y + px(2), r1.Width * 0.48f - px(6), px(15)), px(10.3), pal.ink, false, false, true);
+                drawUiText(g, L"5h 累计 " + fmtQuotaDelta(q5),
+                           RectF(r1.X + px(6), r1.Y + px(18), r1.Width - px(12), px(14)), px(10), pal.muted, false, false);
+            }
         }
         y += cardH + px(8);
     }
@@ -1660,7 +1850,7 @@ void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, cons
     drawUiText(g, L"↻ 刷新", rfR, px(10.5), hoverTarget == 6 ? pal.ink : pal.secondary, hoverTarget == 6, true);
     hits.refreshBtn = {LONG(rfR.X), LONG(rfR.Y), LONG(rfR.GetRight()), LONG(rfR.GetBottom())};
 
-    int64_t latestTs = std::max({agy.updatedAt, cdx.updatedAt, dsh.balanceAt, mimo.balanceAt});
+    int64_t latestTs = std::max({agy.updatedAt, cdx.updatedAt, mmx.updatedAt, dsh.balanceAt, mimo.balanceAt});
     std::wstring upd = latestTs > 0 ? L"更新 " + formatLocalTime(latestTs, false) : L"等待数据刷新";
     float updX = rfR.GetRight() + px(8);
     float rightHintW = px(82);

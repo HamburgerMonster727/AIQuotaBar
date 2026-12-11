@@ -29,9 +29,11 @@ constexpr int IdLetters = 315;
 constexpr int IdShowRemaining = 316;
 constexpr int IdShowPercent = 317;
 constexpr int IdAnimate = 318;
-constexpr int IdOrderUpBase = 320;    // 320..323
-constexpr int IdOrderDownBase = 325;  // 325..328
+constexpr int IdOrderUpBase = 320;    // 320..324
+constexpr int IdOrderDownBase = 325;  // 325..329
 constexpr int IdOrderReset = 330;
+constexpr int IdColMmx5h = 331;
+constexpr int IdColMmx7d = 332;
 constexpr int IdAppSubTabBase = 335;  // 335..337 (布局与排序 / 样式与配色 / 显示细节)
 constexpr int IdPreviewWarnSim = 339;
 constexpr int IdStylePillBase = 340;  // 340..346 (7 styles)
@@ -73,10 +75,15 @@ constexpr int IdNotifyCdx7dPresetBase = 545; // 545..548 (5, 10, 20, 30)
 constexpr int IdNotifyQuietEnd = 550;
 constexpr int IdNotifyQuietAllowZero = 551;
 constexpr int IdNotifySubTabBase = 555; // 555..557 (预警阈值 / 重置与重置卡 / 勿扰模式)
+constexpr int IdNotifyMmxReset = 560;
+constexpr int IdNotifyMmx5h = 561;
+constexpr int IdNotifyMmx7d = 562;
+constexpr int IdNotifyMmx5hPresetBase = 570; // 570..573
+constexpr int IdNotifyMmx7dPresetBase = 575; // 575..578
 
 // Data Statistics (Page 3) IDs
 constexpr int IdStatsOverview = 649; // -1: 总览
-constexpr int IdStatsPlatBase = 650; // 650..653 (AGY, CDX, DSH, MiMo)
+constexpr int IdStatsPlatBase = 650; // 650..654 (AGY, CDX, DSH, MiMo, MiniMax)
 constexpr int IdStatsRange7 = 655;
 constexpr int IdStatsRange30 = 656;
 constexpr int IdStatsMetricTok = 657;
@@ -114,6 +121,17 @@ constexpr int IdCdxInterval = 809;
 constexpr int IdCdxShowStats = 810;
 constexpr int IdCdxStatsMetric = 811;
 
+// MiniMax (M Plan) IDs
+constexpr int IdMmxEnable = 851;
+constexpr int IdMmx5h = 852;
+constexpr int IdMmx7d = 853;
+constexpr int IdMmxShowStats = 855;
+constexpr int IdMmxRegion = 856;
+constexpr int IdMmxInterval = 857;
+constexpr int IdMmxTest = 858;
+constexpr int IdMmxClearApi = 859;
+constexpr int IdMmxPlan = 863;
+
 // DeepSeek IDs
 constexpr int IdDshEnable = 901;
 constexpr int IdDshFollow = 902;
@@ -138,9 +156,10 @@ constexpr int IdAdvExit = 1005;
 
 constexpr UINT MsgTokenDone = WM_APP + 50;
 constexpr UINT MsgMiMoTestDone = WM_APP + 51;
+constexpr UINT MsgMiniMaxTestDone = WM_APP + 52;
 
-const wchar_t *NavLabels[9] = {
-    L"外观", L"常规", L"通知", L"数据统计", L"Antigravity", L"Codex", L"DeepSeek", L"MiMo", L"高级"
+const wchar_t *NavLabels[10] = {
+    L"外观", L"常规", L"通知", L"数据统计", L"Antigravity", L"Codex", L"MiniMax", L"DeepSeek", L"MiMo", L"高级"
 };
 } // namespace
 
@@ -194,6 +213,14 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
     SendMessageW(mimoKeyEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴 MiMo sk-... API Key（留空保留已保存凭证）"));
     makeOpaqueChild(mimoKeyEdit);
 
+    mmxApiKeyEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                    WS_CHILD | ES_AUTOHSCROLL | ES_PASSWORD,
+                                    0, 0, 100, 26, window, reinterpret_cast<HMENU>(2009),
+                                    GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(mmxApiKeyEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
+    SendMessageW(mmxApiKeyEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴 M Plan 订阅 Key（sk-cp-...，留空保留已保存凭证）"));
+    makeOpaqueChild(mmxApiKeyEdit);
+
     auto makeNumEdit = [&](int ctrlId, const wchar_t *defTxt) -> HWND {
         HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defTxt,
                                   WS_CHILD | ES_AUTOHSCROLL | ES_CENTER,
@@ -207,6 +234,8 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
     agy7dThreshEdit = makeNumEdit(2006, L"10");
     cdx5hThreshEdit = makeNumEdit(2007, L"20");
     cdx7dThreshEdit = makeNumEdit(2008, L"10");
+    mmx5hThreshEdit = makeNumEdit(2011, L"20");
+    mmx7dThreshEdit = makeNumEdit(2012, L"10");
     dshThreshEdit = makeNumEdit(2003, L"5");
     mimoThreshEdit = makeNumEdit(2004, L"5");
 
@@ -219,8 +248,10 @@ SettingsWindow::SettingsWindow(Application *owner, HMONITOR mon) : app(owner) {
 SettingsWindow::~SettingsWindow() {
     tokenStop = true;
     mimoTestStop = true;
+    mmxTestStop = true;
     if (tokenThread.joinable()) tokenThread.join();
     if (mimoTestThread.joinable()) mimoTestThread.join();
+    if (mmxTestThread.joinable()) mmxTestThread.join();
     if (editFont) DeleteObject(editFont);
     if (editBrush) DeleteObject(editBrush);
     if (window) DestroyWindow(window);
@@ -231,12 +262,15 @@ void SettingsWindow::reveal(HMONITOR mon, int targetPage) {
     startupDraft = startupEnabled();
     clearDshCred = false;
     clearMimoCred = false;
+    clearMmxApiKey = false;
     tokenStatus.clear();
     mimoStatus.clear();
+    mmxStatus.clear();
     if (tokenEdit) SetWindowTextW(tokenEdit, L"");
     if (mimoKeyEdit) SetWindowTextW(mimoKeyEdit, L"");
+    if (mmxApiKeyEdit) SetWindowTextW(mmxApiKeyEdit, L"");
     loadThresholdEditsFromDraft();
-    if (targetPage >= 0 && targetPage < 9) { page = targetPage; scrollY = 0; }
+    if (targetPage >= 0 && targetPage < 10) { page = targetPage; scrollY = 0; }
     if (page == 3) {
         app->refreshLocalStatsAsync(true, true);
         if (statsRange == 30 && (statsPlatform == -1 || statsPlatform == 2 || statsPlatform == 3))
@@ -254,7 +288,7 @@ void SettingsWindow::reveal(HMONITOR mon, int targetPage) {
 
 void SettingsWindow::selectPage(int p) {
     if (page == 2) syncThresholdEditsToDraft();
-    page = std::clamp(p, 0, 8);
+    page = std::clamp(p, 0, 9);
     scrollY = 0;
     hoverId = 0;
     if (page != 0 && animPreviewStart >= 0) {
@@ -295,6 +329,8 @@ void SettingsWindow::loadThresholdEditsFromDraft() {
     if (agy7dThreshEdit) SetWindowTextW(agy7dThreshEdit, std::to_wstring(draft.notifyAgyLow7dThreshold).c_str());
     if (cdx5hThreshEdit) SetWindowTextW(cdx5hThreshEdit, std::to_wstring(draft.notifyCdxLow5hThreshold).c_str());
     if (cdx7dThreshEdit) SetWindowTextW(cdx7dThreshEdit, std::to_wstring(draft.notifyCdxLow7dThreshold).c_str());
+    if (mmx5hThreshEdit) SetWindowTextW(mmx5hThreshEdit, std::to_wstring(draft.notifyMmxLow5hThreshold).c_str());
+    if (mmx7dThreshEdit) SetWindowTextW(mmx7dThreshEdit, std::to_wstring(draft.notifyMmxLow7dThreshold).c_str());
     if (dshThreshEdit) SetWindowTextW(dshThreshEdit, formatEditableAmount(draft.notifyDshLowThreshold).c_str());
     if (mimoThreshEdit) SetWindowTextW(mimoThreshEdit, formatEditableAmount(draft.notifyMimoLowThreshold).c_str());
 }
@@ -330,6 +366,8 @@ void SettingsWindow::syncThresholdEditsToDraft() {
     readEditPct(agy7dThreshEdit, draft.notifyAgyLow7dThreshold);
     readEditPct(cdx5hThreshEdit, draft.notifyCdxLow5hThreshold);
     readEditPct(cdx7dThreshEdit, draft.notifyCdxLow7dThreshold);
+    readEditPct(mmx5hThreshEdit, draft.notifyMmxLow5hThreshold);
+    readEditPct(mmx7dThreshEdit, draft.notifyMmxLow7dThreshold);
     readEditDbl(dshThreshEdit, draft.notifyDshLowThreshold);
     readEditDbl(mimoThreshEdit, draft.notifyMimoLowThreshold);
 }
@@ -338,10 +376,10 @@ void SettingsWindow::syncTokenEditVisibility() {
     RECT cr{}; GetClientRect(window, &cr);
     int sideW = px(188);
     int x = sideW + px(28);
-    int w = std::max(px(180), int(cr.right) - sideW - px(28 + 116));
+    int w = std::max(px(180), int(cr.right) - sideW - px(28 + 34 + 96 + 10));
 
     if (tokenEdit) {
-        if (page == 6) {
+        if (page == 7) {
             int y = px(44 + 222) - scrollY;
             bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
             if (inView) SetWindowPos(tokenEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
@@ -351,7 +389,7 @@ void SettingsWindow::syncTokenEditVisibility() {
         }
     }
     if (mimoKeyEdit) {
-        if (page == 7) {
+        if (page == 8) {
             int y = px(44 + 168) - scrollY;
             bool inView = y >= px(46) && y + px(28) <= int(cr.bottom) - px(60);
             if (inView) SetWindowPos(mimoKeyEdit, nullptr, x, y, w, px(28), SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
@@ -360,10 +398,10 @@ void SettingsWindow::syncTokenEditVisibility() {
             ShowWindow(mimoKeyEdit, SW_HIDE);
         }
     }
-    auto syncBox = [&](HWND ed, bool want, const RECT &r) {
+    auto syncBox = [&](HWND ed, bool want, const RECT &r, int minTop) {
         if (!ed) return;
         bool valid = want && (r.right > r.left) && (r.bottom > r.top) &&
-                     r.top >= px(44) && r.bottom <= int(cr.bottom) - px(58);
+                     r.top >= minTop && r.bottom <= int(cr.bottom) - px(58);
         if (valid) {
             SetWindowPos(ed, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                          SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
@@ -372,13 +410,17 @@ void SettingsWindow::syncTokenEditVisibility() {
             ShowWindow(ed, SW_HIDE);
         }
     };
+    syncBox(mmxApiKeyEdit, page == 6, mmxApiKeyRect, px(44));
     bool showThresh = (page == 2 && notifySubTab == 0);
-    syncBox(agy5hThreshEdit, showThresh && draft.notifyAgyLow5h, agy5hThreshRect);
-    syncBox(agy7dThreshEdit, showThresh && draft.notifyAgyLow7d, agy7dThreshRect);
-    syncBox(cdx5hThreshEdit, showThresh && draft.notifyCdxLow5h, cdx5hThreshRect);
-    syncBox(cdx7dThreshEdit, showThresh && draft.notifyCdxLow7d, cdx7dThreshRect);
-    syncBox(dshThreshEdit, showThresh && draft.notifyDshLowBalance, dshThreshRect);
-    syncBox(mimoThreshEdit, showThresh && draft.notifyMimoLowBalance, mimoThreshRect);
+    int nTop = std::max(px(44), notifyBodyTop);
+    syncBox(agy5hThreshEdit, showThresh && draft.notifyAgyLow5h, agy5hThreshRect, nTop);
+    syncBox(agy7dThreshEdit, showThresh && draft.notifyAgyLow7d, agy7dThreshRect, nTop);
+    syncBox(cdx5hThreshEdit, showThresh && draft.notifyCdxLow5h, cdx5hThreshRect, nTop);
+    syncBox(cdx7dThreshEdit, showThresh && draft.notifyCdxLow7d, cdx7dThreshRect, nTop);
+    syncBox(mmx5hThreshEdit, showThresh && draft.notifyMmxLow5h, mmx5hThreshRect, nTop);
+    syncBox(mmx7dThreshEdit, showThresh && draft.notifyMmxLow7d, mmx7dThreshRect, nTop);
+    syncBox(dshThreshEdit, showThresh && draft.notifyDshLowBalance, dshThreshRect, nTop);
+    syncBox(mimoThreshEdit, showThresh && draft.notifyMimoLowBalance, mimoThreshRect, nTop);
 }
 
 static void drawSwitch(Graphics &g, RectF r, bool on, Color accent, bool dark) {
@@ -439,7 +481,7 @@ void SettingsWindow::render() {
     // Sidebar heading & nav items
     drawUiText(g, L"设置", RectF(pxf(20), topBarH + pxf(4), sideW - pxf(30), pxf(30)), pxf(20), pal.ink, true, false);
     float ny = topBarH + pxf(44);
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 10; ++i) {
         RectF r(pxf(12), ny, sideW - pxf(24), pxf(34));
         bool sel = (i == page);
         bool hov = (hoverId == NavBase + i);
@@ -448,7 +490,7 @@ void SettingsWindow::render() {
         drawUiText(g, NavLabels[i], RectF(r.X + pxf(14), r.Y, r.Width - pxf(18), r.Height),
                    pxf(13.5), sel ? pal.ink : pal.secondary, sel, false);
         hits.push_back({NavBase + i, {LONG(r.X), LONG(r.Y), LONG(r.GetRight()), LONG(r.GetBottom())}, 0});
-        ny += pxf(36);
+        ny += pxf(35);
     }
 
     // Sidebar version footer
@@ -552,6 +594,7 @@ void SettingsWindow::render() {
         {
             AgyState mockA = makeMockAgyState();
             CodexState mockC = makeMockCodexState();
+            MiniMaxState mockMmx = makeMockMiniMaxState();
             DeepSeekState mockD;
             mockD.day = beijingDay(utcNow());
             mockD.balances = {{"CNY", int64_t((previewWarnSim ? 3.20 : 13.66) * MoneyScale)}};
@@ -563,14 +606,16 @@ void SettingsWindow::render() {
                 if (mockA.gemini7d) mockA.gemini7d->remaining = 62.0;
                 if (mockC.hour) mockC.hour->remaining = 0.0;
                 if (mockC.week) mockC.week->remaining = std::max(1.0, double(draft.notifyCdxLow7dThreshold) - 2.0);
+                if (mockMmx.hour) mockMmx.hour->remaining = std::max(1.0, double(draft.notifyMmxLow5hThreshold) - 3.0);
+                if (mockMmx.week) mockMmx.week->remaining = 74.0;
                 mockM.totalAvailable = 0;
             }
             SlotAnim pAnim;
             if (animPreviewStart >= 0) pAnim.restartAll(animPreviewStart);
             int64_t nowMs = int64_t(GetTickCount64());
-            auto ml = measureBarWidget(BarKind::Merged, draft, mockA, mockC, mockD, mockM, dpi, px(44));
+            auto ml = measureBarWidget(BarKind::Merged, draft, mockA, mockC, mockMmx, mockD, mockM, dpi, px(44));
             Surface ps(ml.width, ml.height);
-            paintBarWidget(ps, BarKind::Merged, draft, mockA, mockC, mockD, mockM, pAnim, nowMs, dpi, false, true);
+            paintBarWidget(ps, BarKind::Merged, draft, mockA, mockC, mockMmx, mockD, mockM, pAnim, nowMs, dpi, false, true);
             RectF stageR(dockBox.X + pxf(10), dockBox.Y + pxf(6), dockBox.Width - pxf(20), pxf(48));
             float drawW = std::min(float(ml.width), stageR.Width);
             float drawH = float(ml.height) * (drawW / float(ml.width));
@@ -639,30 +684,31 @@ void SettingsWindow::render() {
                 addHit(IdOrderReset, resetOrdBtn, 0);
 
                 draft.sanitizeModuleOrder();
-                float cGap = pxf(8);
-                float chipW = (ordBox.Width - pxf(24) - cGap * 3.f) / 4.f;
+                float cGap = pxf(6);
+                float chipW = (ordBox.Width - pxf(24) - cGap * 4.f) / 5.f;
                 float chipY = ordBox.Y + pxf(31);
                 float chipH = pxf(48);
-                for (int i = 0; i < 4; ++i) {
+                for (int i = 0; i < 5; ++i) {
                     const std::string &id = draft.moduleOrder[size_t(i)];
                     RectF cr3(ordBox.X + pxf(12) + float(i) * (chipW + cGap), chipY, chipW, chipH);
                     drawPanel(g, cr3, pxf(7), dark ? Color(145, 22, 25, 33) : Color(235, 244, 247, 252), pal.border);
 
-                    RectF icR(cr3.X + pxf(8), cr3.Y + pxf(6), pxf(14), pxf(14));
+                    RectF icR(cr3.X + pxf(6), cr3.Y + pxf(6), pxf(13), pxf(13));
                     std::wstring shortName;
                     bool mEn = true;
                     if (id == "agy") { drawAgyGlyph(g, icR, draft.agyEnabled, !dark); shortName = L"AGY"; mEn = draft.agyEnabled; }
                     else if (id == "cdx") { drawCodexGlyph(g, icR, draft.cdxEnabled, !dark); shortName = L"Codex"; mEn = draft.cdxEnabled; }
+                    else if (id == "mmx") { drawMiniMaxGlyph(g, icR, draft.mmxEnabled, !dark); shortName = L"MiniMax"; mEn = draft.mmxEnabled; }
                     else if (id == "dsh") { drawDeepSeekGlyph(g, icR, draft.dshEnabled, !dark); shortName = L"DeepSeek"; mEn = draft.dshEnabled; }
                     else { drawMiMoGlyph(g, icR, draft.mimoEnabled, !dark); shortName = L"MiMo"; mEn = draft.mimoEnabled; }
 
-                    drawUiText(g, shortName, RectF(icR.GetRight() + pxf(6), cr3.Y + pxf(4), cr3.Width - pxf(32), pxf(18)),
-                               pxf(11.5), mEn ? pal.ink : pal.muted, mEn, false);
+                    drawUiText(g, shortName, RectF(icR.GetRight() + pxf(5), cr3.Y + pxf(4), cr3.Width - pxf(25), pxf(18)),
+                               pxf(11.0), mEn ? pal.ink : pal.muted, mEn, false);
 
-                    float bw = (cr3.Width - pxf(20)) * 0.5f;
-                    RectF leftBtn(cr3.X + pxf(8), cr3.Y + pxf(24), bw, pxf(19));
+                    float bw = (cr3.Width - pxf(16)) * 0.5f;
+                    RectF leftBtn(cr3.X + pxf(6), cr3.Y + pxf(24), bw, pxf(19));
                     RectF rightBtn(leftBtn.GetRight() + pxf(4), cr3.Y + pxf(24), bw, pxf(19));
-                    bool canL = (i > 0), canR = (i < 3);
+                    bool canL = (i > 0), canR = (i < 4);
                     drawPanel(g, leftBtn, pxf(4), canL && hoverId == IdOrderUpBase + i ? pal.active : pal.hover, pal.border);
                     drawUiText(g, L"←", leftBtn, pxf(11), canL ? pal.ink : pal.muted, canL, true);
                     if (canL) addHit(IdOrderUpBase + i, leftBtn, 0);
@@ -709,13 +755,16 @@ void SettingsWindow::render() {
             drawUiText(g, L"默认颜色", rDef, pxf(11), pal.ink, false, true);
             addHit(IdColReset, rDef, 0);
             y += pxf(26);
-            struct CP { int id; const wchar_t *name; std::string hex; } cps[4] = {
+            struct CP { int id; const wchar_t *name; std::string hex; } cps[6] = {
                 {IdColAgy5h, L"AGY 5h", draft.agy5hColor}, {IdColAgy7d, L"AGY 7d", draft.agy7dColor},
-                {IdColCdx5h, L"CDX 5h", draft.cdx5hColor}, {IdColCdx7d, L"CDX 7d", draft.cdx7dColor}
+                {IdColCdx5h, L"CDX 5h", draft.cdx5hColor}, {IdColCdx7d, L"CDX 7d", draft.cdx7dColor},
+                {IdColMmx5h, L"MMX 5h", draft.mmx5hColor}, {IdColMmx7d, L"MMX 7d", draft.mmx7dColor}
             };
             float cpx = cx;
             for (auto &cp : cps) {
-                RectF cr2(cpx, y, pxf(92), pxf(26));
+                float pw = pxf(92);
+                if (cpx + pw > cx + cw + 1.f) { cpx = cx; y += pxf(32); }
+                RectF cr2(cpx, y, pw, pxf(26));
                 drawPanel(g, cr2, pxf(6), hoverId == cp.id ? pal.active : pal.card, pal.border);
                 SolidBrush dot(parseColor(cp.hex, pal.accent));
                 g.FillEllipse(&dot, cr2.X + pxf(8), cr2.Y + pxf(7), pxf(12), pxf(12));
@@ -759,6 +808,7 @@ void SettingsWindow::render() {
     // =========================================================================
     else if (page == 2) {
         agy5hThreshRect = agy7dThreshRect = cdx5hThreshRect = cdx7dThreshRect = {};
+        mmx5hThreshRect = mmx7dThreshRect = {};
         dshThreshRect = mimoThreshRect = {};
 
         // Pinned fixed top area (does NOT scroll)
@@ -799,6 +849,7 @@ void SettingsWindow::render() {
 
         // Switch clip to scrollable body below sticky top
         float bodyTop = y;
+        notifyBodyTop = int(std::ceil(bodyTop));
         viewR = RectF(viewR.X, bodyTop, viewR.Width, std::max(1.f, float(H) - footH - bodyTop));
         g.SetClip(viewR);
         y = bodyTop + pxf(2) - float(scrollY);
@@ -877,6 +928,7 @@ void SettingsWindow::render() {
                 RectF ic(cx, y + pxf(2), pxf(14), pxf(14));
                 if (k == BarKind::Agy) drawAgyGlyph(g, ic, true, !dark);
                 else if (k == BarKind::Codex) drawCodexGlyph(g, ic, true, !dark);
+                else if (k == BarKind::MiniMax) drawMiniMaxGlyph(g, ic, true, !dark);
                 else if (k == BarKind::DeepSeek) drawDeepSeekGlyph(g, ic, true, !dark);
                 else drawMiMoGlyph(g, ic, true, !dark);
                 drawUiText(g, title, RectF(ic.GetRight() + pxf(7), y, cw * 0.6f, pxf(18)), pxf(11.8), pal.ink, true, false);
@@ -890,6 +942,7 @@ void SettingsWindow::render() {
             static const int kPresets7d[4] = {5, 10, 20, 30};
             Color agyCol = dark ? Color(255, 96, 165, 250) : Color(255, 37, 99, 235);
             Color cdxCol = dark ? Color(255, 52, 211, 153) : Color(255, 5, 150, 105);
+            Color mmxCol = dark ? Color(255, 244, 63, 94) : Color(255, 225, 29, 72);
             Color dshCol = dark ? Color(255, 99, 102, 241) : Color(255, 79, 70, 229);
             Color mimoCol = dark ? Color(255, 255, 105, 0) : Color(255, 234, 88, 12);
 
@@ -905,6 +958,13 @@ void SettingsWindow::render() {
                              IdNotifyCdx5hPresetBase, kPresets5h, cdxCol, cdx5hThreshRect);
             drawPctThreshRow(IdNotifyCdx7d, draft.notifyCdxLow7d, L"7d 周额度 ≤", draft.notifyCdxLow7dThreshold,
                              IdNotifyCdx7dPresetBase, kPresets7d, cdxCol, cdx7dThreshRect);
+
+            y += pxf(3);
+            drawPlatHeader(BarKind::MiniMax, L"MiniMax 低额度提醒", L"");
+            drawPctThreshRow(IdNotifyMmx5h, draft.notifyMmxLow5h, L"5h 窗口 ≤", draft.notifyMmxLow5hThreshold,
+                             IdNotifyMmx5hPresetBase, kPresets5h, mmxCol, mmx5hThreshRect);
+            drawPctThreshRow(IdNotifyMmx7d, draft.notifyMmxLow7d, L"7d 周额度 ≤", draft.notifyMmxLow7dThreshold,
+                             IdNotifyMmx7dPresetBase, kPresets7d, mmxCol, mmx7dThreshRect);
 
             y += pxf(3);
             drawPlatHeader(BarKind::DeepSeek, L"DeepSeek 余额预警", L"");
@@ -944,13 +1004,15 @@ void SettingsWindow::render() {
             drawUiText(g, L"额度到期重置提醒（5h / 7d）", RectF(c1.X + pxf(14), c1.Y + pxf(10), c1.Width * 0.6f, pxf(19)), pxf(13), pal.ink, true, false);
             drawUiText(g, L"勾选需要接收重置通知的模型", RectF(c1.X + c1.Width * 0.5f, c1.Y + pxf(11), c1.Width * 0.5f - pxf(14), pxf(17)), pxf(11), pal.muted, false, false, true);
 
-            float chGap = pxf(8);
-            float chW = (c1.Width - pxf(28) - chGap * 2.f) / 3.f;
+            float chGap = pxf(6);
+            float ch4W = (c1.Width - pxf(28) - chGap * 3.f) / 4.f;
+            float chW = (c1.Width - pxf(28) - pxf(8) * 2.f) / 3.f;
             float chY = c1.Y + pxf(37);
             float chH = pxf(46);
-            drawCheckChip(IdNotifyGemReset, RectF(c1.X + pxf(14), chY, chW, chH), draft.notifyGeminiReset, L"Gemini", L"5h / 7d 独立提醒");
-            drawCheckChip(IdNotifyClaReset, RectF(c1.X + pxf(14) + chW + chGap, chY, chW, chH), draft.notifyClaudeReset, L"Claude", L"5h / 7d 独立提醒");
-            drawCheckChip(IdNotifyCdxReset, RectF(c1.X + pxf(14) + (chW + chGap) * 2.f, chY, chW, chH), draft.notifyCodexReset, L"Codex", L"5h / 7d 独立提醒");
+            drawCheckChip(IdNotifyGemReset, RectF(c1.X + pxf(14), chY, ch4W, chH), draft.notifyGeminiReset, L"Gemini", L"5h / 7d 提醒");
+            drawCheckChip(IdNotifyClaReset, RectF(c1.X + pxf(14) + ch4W + chGap, chY, ch4W, chH), draft.notifyClaudeReset, L"Claude", L"5h / 7d 提醒");
+            drawCheckChip(IdNotifyCdxReset, RectF(c1.X + pxf(14) + (ch4W + chGap) * 2.f, chY, ch4W, chH), draft.notifyCodexReset, L"Codex", L"5h / 7d 提醒");
+            drawCheckChip(IdNotifyMmxReset, RectF(c1.X + pxf(14) + (ch4W + chGap) * 3.f, chY, ch4W, chH), draft.notifyMmxReset, L"MiniMax", L"5h / 7d 提醒");
 
             float optY = c1.Y + pxf(94);
             g.DrawLine(&divPen, c1.X + pxf(14), optY, c1.GetRight() - pxf(14), optY);
@@ -960,18 +1022,19 @@ void SettingsWindow::render() {
             RectF oSw(c1.GetRight() - pxf(54), optY + pxf(14), pxf(40), pxf(20));
             drawSwitch(g, oSw, draft.notifyOnlyIfUsed, pal.accent, dark);
             addHit(IdNotifyOnlyUsed, oSw, 1);
-            y = c1.GetBottom() + pxf(12);
+            y = c1.GetBottom() + pxf(10);
 
             // Card 2: Codex Reset Cards
-            RectF c2(cx, y, cw, pxf(96));
+            float ch3Gap = pxf(8);
+            RectF c2(cx, y, cw, pxf(92));
             drawPanel(g, c2, pxf(10), pal.card, pal.border);
-            drawUiText(g, L"Codex 重置卡提醒", RectF(c2.X + pxf(14), c2.Y + pxf(10), c2.Width * 0.5f, pxf(19)), pxf(13), pal.ink, true, false);
-            drawUiText(g, L"实时监测新增张数与到期时间", RectF(c2.X + c2.Width * 0.5f, c2.Y + pxf(11), c2.Width * 0.5f - pxf(14), pxf(17)), pxf(11), pal.muted, false, false, true);
+            drawUiText(g, L"Codex 重置卡提醒", RectF(c2.X + pxf(14), c2.Y + pxf(9), c2.Width * 0.5f, pxf(19)), pxf(12.8), pal.ink, true, false);
+            drawUiText(g, L"实时监测新增张数与到期时间", RectF(c2.X + c2.Width * 0.5f, c2.Y + pxf(10), c2.Width * 0.5f - pxf(14), pxf(17)), pxf(10.8), pal.muted, false, false, true);
 
-            float ch2Y = c2.Y + pxf(37);
+            float ch2Y = c2.Y + pxf(35);
             drawCheckChip(IdNotifyCardAdd, RectF(c2.X + pxf(14), ch2Y, chW, chH), draft.notifyCardAdded, L"新增到账", L"收到 +N 张立即提醒");
-            drawCheckChip(IdNotifyCardTmr, RectF(c2.X + pxf(14) + chW + chGap, ch2Y, chW, chH), draft.notifyCardTomorrow, L"明天到期", L"自然日提前 1 天");
-            drawCheckChip(IdNotifyCard1h, RectF(c2.X + pxf(14) + (chW + chGap) * 2.f, ch2Y, chW, chH), draft.notifyCardOneHour, L"1 小时内过期", L"最后 60 分钟提醒");
+            drawCheckChip(IdNotifyCardTmr, RectF(c2.X + pxf(14) + chW + ch3Gap, ch2Y, chW, chH), draft.notifyCardTomorrow, L"明天到期", L"自然日提前 1 天");
+            drawCheckChip(IdNotifyCard1h, RectF(c2.X + pxf(14) + (chW + ch3Gap) * 2.f, ch2Y, chW, chH), draft.notifyCardOneHour, L"1 小时内过期", L"最后 60 分钟提醒");
             y = c2.GetBottom() + pxf(10);
         } else {
             // SUB-TAB 2: 勿扰模式
@@ -1028,6 +1091,8 @@ void SettingsWindow::render() {
             subLine = statsQuotaMode
                 ? L"自动结合 ~/.codex/sessions 历史 rate_limits 与本地采样还原近 30 日周额度消耗。"
                 : L"离线解析 ~/.codex/sessions/**/*.jsonl（增量缓存，零网络）。";
+        } else if (statsPlatform == 4) {
+            subLine = L"本地采样累计 MiniMax 每日周额度消耗（最多保留 35 天）。";
         } else if (statsPlatform == 2) {
             subLine = statsRange == 30
                 ? L"DeepSeek 官方接口按需查询近 30 日账单与模型明细（缓存 5 分钟）。"
@@ -1054,29 +1119,32 @@ void SettingsWindow::render() {
         addHit(IdStatsRange7, r7, 0);
         addHit(IdStatsRange30, r30, 0);
 
-        // Row 1: Platform tabs (总览 / Antigravity / Codex / DeepSeek / MiMo) + mode toggle
-        const wchar_t *pNames[4] = {L"Antigravity", L"Codex", L"DeepSeek", L"MiMo"};
-        const Color pAcc[4] = {
+        // Row 1: Platform tabs (总览 / Antigravity / Codex / MiniMax / DeepSeek / MiMo) + mode toggle
+        const wchar_t *pNames[5] = {L"Antigravity", L"Codex", L"DeepSeek", L"MiMo", L"MiniMax"};
+        const Color pAcc[5] = {
             dark ? Color(255, 56, 189, 248) : Color(255, 37, 99, 235),
             dark ? Color(255, 52, 211, 153) : Color(255, 5, 150, 105),
             dark ? Color(255, 99, 102, 241) : Color(255, 79, 70, 229),
-            dark ? Color(255, 255, 105, 0)  : Color(255, 234, 88, 12)
+            dark ? Color(255, 255, 105, 0)  : Color(255, 234, 88, 12),
+            dark ? Color(255, 244, 63, 94)  : Color(255, 225, 29, 72)
         };
         float px0 = cx;
         {
             Color ovAcc = dark ? Color(255, 76, 194, 255) : Color(255, 37, 99, 235);
-            RectF ovR(px0, y, pxf(62), pxf(26));
+            RectF ovR(px0, y, pxf(56), pxf(26));
             bool sel = (statsPlatform == -1);
             Color fill = sel ? Color(dark ? 66 : 225, ovAcc.GetR(), ovAcc.GetG(), ovAcc.GetB())
                              : (hoverId == IdStatsOverview ? pal.hover : pal.card);
             Color txt = sel ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
             drawPanel(g, ovR, pxf(6), fill, sel ? ovAcc : pal.border);
-            drawUiText(g, L"✦ 总览", ovR, pxf(11.5), txt, sel, true);
+            drawUiText(g, L"✦ 总览", ovR, pxf(11.0), txt, sel, true);
             addHit(IdStatsOverview, ovR, 0);
-            px0 += ovR.Width + pxf(6);
+            px0 += ovR.Width + pxf(5);
         }
-        for (int i = 0; i < 4; ++i) {
-            float pw = pxf(i == 0 ? 84 : (i == 2 ? 74 : 58));
+        static const int kTabOrder[5] = {0, 1, 4, 2, 3};
+        for (int ti = 0; ti < 5; ++ti) {
+            int i = kTabOrder[ti];
+            float pw = pxf(i == 0 ? 78 : (i == 2 ? 68 : (i == 4 ? 64 : 52)));
             RectF pr(px0, y, pw, pxf(26));
             bool sel = (statsPlatform == i);
             Color fill = sel ? Color(dark ? 62 : 225, pAcc[i].GetR(), pAcc[i].GetG(), pAcc[i].GetB())
@@ -1084,9 +1152,9 @@ void SettingsWindow::render() {
             Color edge = sel ? pAcc[i] : pal.border;
             Color txt = sel ? (dark ? pal.ink : Color(255, 255, 255, 255)) : pal.secondary;
             drawPanel(g, pr, pxf(6), fill, edge);
-            drawUiText(g, pNames[i], pr, pxf(11.5), txt, sel, true);
+            drawUiText(g, pNames[i], pr, pxf(11.0), txt, sel, true);
             addHit(IdStatsPlatBase + i, pr, 0);
-            px0 += pw + pxf(6);
+            px0 += pw + pxf(5);
         }
 
         if (statsPlatform == 0 || statsPlatform == 1) {
@@ -1132,6 +1200,7 @@ void SettingsWindow::render() {
         }
         if (dark && statsPlatform == 2) hiInk = Color(255, 165, 180, 252);
         if (dark && statsPlatform == 3) hiInk = Color(255, 253, 186, 116);
+        if (dark && statsPlatform == 4) hiInk = Color(255, 253, 164, 175);
 
         int nDays = (statsRange == 30) ? 30 : 7;
         int startIdx = 30 - nDays;
@@ -1264,6 +1333,42 @@ void SettingsWindow::render() {
                 kpiVal[2] = L"-" + std::to_wstring(int(std::lround(peakVal))) + L"%";
                 kpiSub[2] = (peakVal > 0.05 ? bars[size_t(peakIdx)].label : L"--") + L" · 同期 Token " + formatTokensCompact(int64_t(std::llround(otherSum)));
             }
+        } else if (statsPlatform == 4) {
+            // MiniMax 7d or 30d: Weekly Quota% only
+            const auto &ls = app->mmxStats;
+            double sumVal = 0, otherSum = 0, peakVal = 0;
+            int activeDays = 0, peakIdx = 0;
+            for (int i = 0; i < nDays; ++i) {
+                const auto &b = ls.days30[size_t(startIdx + i)];
+                StatBarItem it;
+                it.label = b.label;
+                it.valA = b.quota7dA;
+                it.topText = formatQuotaPctCompact(b.quota7dA);
+                sumVal += b.quota7dA;
+                otherSum += b.quota5hA;
+                if (b.quota7dA > 0.05) ++activeDays;
+                if (b.quota7dA > peakVal) { peakVal = b.quota7dA; peakIdx = i; }
+                bars.push_back(std::move(it));
+            }
+            auto fmtDelta = [](double v) -> std::wstring {
+                int iv = int(std::lround(v));
+                return iv > 0 ? (L"-" + std::to_wstring(iv) + L"%") : L"0%";
+            };
+            kpiTitle[0] = L"近 " + std::to_wstring(nDays) + L" 日累计周额度";
+            kpiVal[0] = fmtDelta(sumVal);
+            kpiSub[0] = L"5h 累计 " + fmtDelta(otherSum);
+            kpiTitle[1] = L"日均消耗";
+            wchar_t avgBuf[32]{};
+            double avg = sumVal / double(nDays);
+            if (avg > 0.05) swprintf_s(avgBuf, L"-%.1f%%", avg);
+            else wcscpy_s(avgBuf, L"0%");
+            kpiVal[1] = avgBuf;
+            kpiSub[1] = L"活跃 " + std::to_wstring(activeDays) + L" / " + std::to_wstring(nDays) + L" 天";
+            kpiTitle[2] = L"峰值日 / 套餐";
+            kpiVal[2] = fmtDelta(peakVal);
+            std::wstring pLbl = (draft.mmxPlanBadge != "none" && draft.mmxPlanBadge != "auto")
+                ? wide(draft.mmxPlanBadge) : app->mmx.planLabel();
+            kpiSub[2] = (peakVal > 0.05 ? bars[size_t(peakIdx)].label : L"--") + L" · " + pLbl;
         } else if (statsPlatform == 2) {
             // DeepSeek 7d or 30d
             std::string bcur = (statsRange == 30 && !app->dsh30.currency.empty()) ? app->dsh30.currency : app->dsh.billingCurrency();
@@ -1378,7 +1483,7 @@ void SettingsWindow::render() {
             drawUiText(g, legB, RectF(lx2 + pxf(11), chartCard.Y + pxf(8), pxf(44), pxf(18)), pxf(10.2), pal.secondary, false, false);
         } else {
             drawUiText(g, std::wstring(pNames[statsPlatform]) + L" · 近 " + std::to_wstring(nDays) + L" 日" +
-                          (statsPlatform < 2 ? (statsQuotaMode ? L"周额度消耗" : L" Token 用量") : L"每日消费"),
+                          (statsPlatform == 4 ? L"额度消耗" : (statsPlatform < 2 ? (statsQuotaMode ? L"额度消耗" : L" Token 用量") : L"每日消费")),
                        RectF(chartCard.X + pxf(12), chartCard.Y + pxf(8), chartCard.Width * 0.48f, pxf(16)), pxf(11.5), pal.ink, true, false);
         }
         int hovBarIdx = (hoverId >= IdStatsBarBase && hoverId < IdStatsBarBase + int(bars.size()))
@@ -1520,6 +1625,10 @@ void SettingsWindow::render() {
             }
         } else if (statsPlatform == 0 || statsPlatform == 1) {
             const auto &ls = (statsPlatform == 0) ? app->agyStats : app->cdxStats;
+            auto fmtDelta = [](double v) -> std::wstring {
+                int iv = int(std::lround(v));
+                return iv > 0 ? (L"-" + std::to_wstring(iv) + L"%") : L"0%";
+            };
             if (!statsQuotaMode) {
                 const auto &models = hasDay
                     ? ls.days30[size_t(startIdx + statsSelectedDay)].models
@@ -1528,34 +1637,55 @@ void SettingsWindow::render() {
                     DetailRow r;
                     r.name = wide(m.name);
                     r.nameCol = (statsPlatform == 0 && m.isClaudeGroup) ? claudeInk : hiInk;
-                    r.rightStat = formatTokensCompact(m.total) + L" · " + std::to_wstring(m.count) + (statsPlatform == 0 ? L" 次" : L" 会话");
-                    r.subLine = L"新输入 " + formatTokensCompact(m.freshInput) + L" / 缓存命中 " +
+                    r.rightStat = formatTokensCompact(m.total) + L" · " + std::to_wstring(m.count) + (statsPlatform == 0 ? L" 次请求" : L" 次会话");
+                    r.subLine = L"新输入 " + formatTokensCompact(m.freshInput) + L" / 缓存 " +
                                 formatTokensCompact(m.cacheRead) + L" / 输出 " + formatTokensCompact(m.output);
                     dRows.push_back(std::move(r));
                 }
             } else {
                 double g7 = 0, c7 = 0, g5 = 0, c5 = 0;
-                int64_t cnt = 0, tok = 0;
+                int64_t cnt = 0, gemReq = 0, claReq = 0;
                 if (hasDay) {
                     const auto &b = ls.days30[size_t(startIdx + statsSelectedDay)];
-                    g7 = b.quota7dA; c7 = b.quota7dB; g5 = b.quota5hA; c5 = b.quota5hB; cnt = b.count; tok = b.totalTokens;
+                    g7 = b.quota7dA; c7 = b.quota7dB; g5 = b.quota5hA; c5 = b.quota5hB; cnt = b.count;
+                    for (const auto &m : b.models) { if (m.isClaudeGroup) claReq += m.count; else gemReq += m.count; }
                 } else {
                     for (int i = startIdx; i < 30; ++i) {
                         g7 += ls.days30[size_t(i)].quota7dA; c7 += ls.days30[size_t(i)].quota7dB;
                         g5 += ls.days30[size_t(i)].quota5hA; c5 += ls.days30[size_t(i)].quota5hB;
-                        cnt += ls.days30[size_t(i)].count; tok += ls.days30[size_t(i)].totalTokens;
+                        cnt += ls.days30[size_t(i)].count;
                     }
+                    const auto &ms = (nDays == 30) ? ls.models30 : ls.models7;
+                    for (const auto &m : ms) { if (m.isClaudeGroup) claReq += m.count; else gemReq += m.count; }
                 }
                 if (statsPlatform == 0) {
-                    dRows.push_back({L"Gemini 模型组", L"周额度 -" + std::to_wstring(int(std::lround(g7))) + L"%",
-                                     L"5 小时窗口累计消耗 -" + std::to_wstring(int(std::lround(g5))) + L"%", hiInk});
-                    dRows.push_back({L"Claude / GPT 组", L"周额度 -" + std::to_wstring(int(std::lround(c7))) + L"%",
-                                     L"5 小时窗口累计消耗 -" + std::to_wstring(int(std::lround(c5))) + L"% · 同期总 Token " + formatTokensCompact(tok), claudeInk});
+                    dRows.push_back({L"Gemini 组", L"周额度 " + fmtDelta(g7),
+                                     L"5h 累计 " + fmtDelta(g5) + L" · " + std::to_wstring(gemReq) + L" 次请求", hiInk});
+                    dRows.push_back({L"Claude / GPT 组", L"周额度 " + fmtDelta(c7),
+                                     L"5h 累计 " + fmtDelta(c5) + L" · " + std::to_wstring(claReq) + L" 次请求", claudeInk});
                 } else {
-                    dRows.push_back({L"Codex 每周额度", L"-" + std::to_wstring(int(std::lround(g7))) + L"% · " + std::to_wstring(cnt) + L" 会话",
-                                     L"5 小时窗口累计 -" + std::to_wstring(int(std::lround(g5))) + L"% · 同期总 Token " + formatTokensCompact(tok), hiInk});
+                    dRows.push_back({L"Codex", L"周额度 " + fmtDelta(g7),
+                                     L"5h 累计 " + fmtDelta(g5) + L" · " + std::to_wstring(cnt) + L" 次会话", hiInk});
                 }
             }
+        } else if (statsPlatform == 4) {
+            const auto &ls = app->mmxStats;
+            auto fmtDelta = [](double v) -> std::wstring {
+                int iv = int(std::lround(v));
+                return iv > 0 ? (L"-" + std::to_wstring(iv) + L"%") : L"0%";
+            };
+            double q7 = 0, q5 = 0;
+            if (hasDay) {
+                const auto &b = ls.days30[size_t(startIdx + statsSelectedDay)];
+                q7 = b.quota7dA; q5 = b.quota5hA;
+            } else {
+                for (int i = startIdx; i < 30; ++i) {
+                    q7 += ls.days30[size_t(i)].quota7dA;
+                    q5 += ls.days30[size_t(i)].quota5hA;
+                }
+            }
+            dRows.push_back({L"MiniMax", L"周额度 " + fmtDelta(q7),
+                             L"5h 累计 " + fmtDelta(q5), hiInk});
         } else if (statsPlatform == 2) {
             std::string bcur = (statsRange == 30 && !app->dsh30.currency.empty()) ? app->dsh30.currency : app->dsh.billingCurrency();
             const std::vector<DeepSeekModel> &models = (statsRange == 30)
@@ -1810,9 +1940,107 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 6: DeepSeek (DSH)
+    // PAGE 6: MiniMax (M Plan) — Compact Card Layout (0-scroll)
     // =========================================================================
     else if (page == 6) {
+        mmxApiKeyRect = {};
+        pageHeader(L"MiniMax", L"支持国内站 / 国际站实时 5h 与 7d 额度与本地 7 日消耗统计。");
+
+        auto drawCompactCheck = [&](int id, RectF r, bool on, const std::wstring &title, const std::wstring &sub) {
+            Color bg = on ? Color(dark ? 44 : 28, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB())
+                          : (hoverId == id ? pal.hover : (dark ? Color(145, 22, 25, 33) : Color(235, 244, 247, 252)));
+            Color bd = on ? Color(dark ? 150 : 185, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB()) : pal.border;
+            drawPanel(g, r, pxf(8), bg, bd);
+            RectF chk(r.X + pxf(10), r.Y + (r.Height - pxf(16)) * 0.5f, pxf(16), pxf(16));
+            if (on) {
+                fillRound(g, chk, pxf(4), pal.accent);
+                drawUiText(g, L"✓", chk, pxf(11), dark ? Color(255, 10, 18, 30) : Color(255, 255, 255, 255), true, true);
+            } else {
+                drawPanel(g, chk, pxf(4), Color(0, 0, 0, 0), pal.muted);
+            }
+            drawUiText(g, title, RectF(chk.GetRight() + pxf(8), r.Y + pxf(6), r.GetRight() - chk.GetRight() - pxf(14), pxf(17)),
+                       pxf(12), on ? pal.ink : pal.secondary, on, false);
+            drawUiText(g, sub, RectF(chk.GetRight() + pxf(8), r.Y + pxf(24), r.GetRight() - chk.GetRight() - pxf(14), pxf(14)),
+                       pxf(10.2), pal.muted, false, false);
+            addHit(id, r, 1);
+        };
+
+        auto drawInlineDrop = [&](int id, float x0, float y0, float w0, const std::wstring &lbl, const std::wstring &val) {
+            drawUiText(g, lbl, RectF(x0, y0, pxf(54), pxf(24)), pxf(11.2), pal.muted, false, false);
+            RectF br(x0 + pxf(56), y0, std::max(pxf(60), w0 - pxf(56)), pxf(24));
+            drawPanel(g, br, pxf(5), hoverId == id ? pal.active : pal.hover, pal.border);
+            drawUiText(g, val, RectF(br.X + pxf(8), br.Y, br.Width - pxf(20), br.Height), pxf(11.2), pal.ink, false, false);
+            drawUiText(g, L"▾", RectF(br.GetRight() - pxf(16), br.Y, pxf(12), br.Height), pxf(10), pal.secondary, false, true);
+            addHit(id, br, 2);
+        };
+
+        // Top Enable Card
+        RectF enCard(cx, y, cw, pxf(46));
+        drawPanel(g, enCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"启用 MiniMax 监控", RectF(enCard.X + pxf(14), enCard.Y + pxf(5), enCard.Width - pxf(76), pxf(18)), pxf(13), pal.ink, true, false);
+        drawUiText(g, L"与悬浮卡顶部 MMX 开关同步；关闭后完全停止后台请求。", RectF(enCard.X + pxf(14), enCard.Y + pxf(24), enCard.Width - pxf(76), pxf(15)), pxf(11), pal.muted, false, false);
+        RectF enSw(enCard.GetRight() - pxf(54), enCard.Y + (enCard.Height - pxf(22)) * 0.5f, pxf(42), pxf(22));
+        drawSwitch(g, enSw, draft.mmxEnabled, pal.accent, dark);
+        addHit(IdMmxEnable, enSw, 1);
+        y = enCard.GetBottom() + pxf(10);
+
+        // Card 1: Display & Site (3 Check-Chips + 3 Inline Dropdowns)
+        RectF dispCard(cx, y, cw, pxf(126));
+        drawPanel(g, dispCard, pxf(10), pal.card, pal.border);
+        drawUiText(g, L"显示与站点", RectF(dispCard.X + pxf(14), dispCard.Y + pxf(9), dispCard.Width * 0.4f, pxf(18)), pxf(12.5), pal.ink, true, false);
+        drawUiText(g, L"Scale 套餐自动仅展示每周额度", RectF(dispCard.X + dispCard.Width * 0.45f, dispCard.Y + pxf(10), dispCard.Width * 0.55f - pxf(14), pxf(16)), pxf(10.8), pal.muted, false, false, true);
+
+        float cg = pxf(8);
+        float c3w = (dispCard.Width - pxf(28) - cg * 2.f) / 3.f;
+        float ch = pxf(42);
+        float cy1 = dispCard.Y + pxf(33);
+        drawCompactCheck(IdMmx5h, RectF(dispCard.X + pxf(14), cy1, c3w, ch), draft.mmxShow5h, L"任务栏 5h 额度", L"5 小时滚动窗口");
+        drawCompactCheck(IdMmx7d, RectF(dispCard.X + pxf(14) + c3w + cg, cy1, c3w, ch), draft.mmxShow7d, L"任务栏 7d 额度", L"每周窗口独立开关");
+        drawCompactCheck(IdMmxShowStats, RectF(dispCard.X + pxf(14) + (c3w + cg) * 2.f, cy1, c3w, ch), draft.mmxShowStats, L"浮窗 7 日额度统计", L"本地采样记录消耗");
+
+        float barY = cy1 + ch + pxf(10);
+        g.DrawLine(&divPen, dispCard.X + pxf(14), barY, dispCard.GetRight() - pxf(14), barY);
+        float dY = barY + pxf(8);
+        float dGap = pxf(10);
+        float dW = (dispCard.Width - pxf(28) - dGap * 2.f) / 3.f;
+        std::wstring mmxPlanVal = draft.mmxPlanBadge == "auto" ? L"自动检测"
+                                : (draft.mmxPlanBadge == "none" ? L"隐藏" : wide(draft.mmxPlanBadge));
+        drawInlineDrop(IdMmxRegion, dispCard.X + pxf(14), dY, dW, L"服务站点", draft.mmxRegion == "global" ? L"国际站" : L"国内站");
+        drawInlineDrop(IdMmxPlan, dispCard.X + pxf(14) + dW + dGap, dY, dW, L"订阅徽章", mmxPlanVal);
+        drawInlineDrop(IdMmxInterval, dispCard.X + pxf(14) + (dW + dGap) * 2.f, dY, dW, L"刷新间隔", std::to_wstring(draft.mmxInterval / 60) + L" 分钟");
+        y = dispCard.GetBottom() + pxf(10);
+
+        // Card 2: M Plan API Key (Single Clean Credential)
+        RectF credCard(cx, y, cw, pxf(98));
+        drawPanel(g, credCard, pxf(10), pal.card, pal.border);
+        std::wstring mStat = !mmxStatus.empty() ? mmxStatus
+            : (minimaxApiKey().empty() ? L"请填入 M Plan 订阅 Key 并点击「保存并测试」"
+                                       : L"已安全加密保存于 Windows 凭据管理器");
+        drawUiText(g, L"M Plan 订阅 Key", RectF(credCard.X + pxf(14), credCard.Y + pxf(9), pxf(118), pxf(18)), pxf(12.5), pal.ink, true, false);
+        drawUiText(g, mStat, RectF(credCard.X + pxf(130), credCard.Y + pxf(10), credCard.Width - pxf(238), pxf(16)),
+                   pxf(10.5), !mmxStatus.empty() ? pal.accent : pal.muted, !mmxStatus.empty(), false, true);
+        RectF testBtn(credCard.GetRight() - pxf(102), credCard.Y + pxf(7), pxf(88), pxf(22));
+        drawPanel(g, testBtn, pxf(5), hoverId == IdMmxTest ? pal.active : pal.hover, pal.border);
+        drawUiText(g, mmxTestBusy ? L"测试中..." : L"保存并测试", testBtn, pxf(11), pal.ink, true, true);
+        addHit(IdMmxTest, testBtn, 0);
+
+        float r1Y = credCard.Y + pxf(36);
+        drawUiText(g, L"订阅 API Key（sk-cp-...，用于实时 5h / 7d 额度，官方长期有效）",
+                   RectF(credCard.X + pxf(14), r1Y, credCard.Width - pxf(28), pxf(15)), pxf(11), pal.secondary, false, false);
+        float ed1Y = r1Y + pxf(18);
+        float btnW = pxf(74);
+        mmxApiKeyRect = {LONG(credCard.X + pxf(14)), LONG(ed1Y), LONG(credCard.GetRight() - pxf(14) - btnW - pxf(8)), LONG(ed1Y + pxf(26))};
+        RectF clrApi(credCard.GetRight() - pxf(14) - btnW, ed1Y, btnW, pxf(26));
+        drawPanel(g, clrApi, pxf(5), hoverId == IdMmxClearApi ? pal.active : pal.hover, pal.border);
+        drawUiText(g, clearMmxApiKey ? L"将清除" : L"清除 Key", clrApi, pxf(11), clearMmxApiKey ? pal.warn : pal.ink, false, true);
+        addHit(IdMmxClearApi, clrApi, 0);
+        y = credCard.GetBottom() + pxf(10);
+    }
+
+    // =========================================================================
+    // PAGE 7: DeepSeek (DSH)
+    // =========================================================================
+    else if (page == 7) {
         pageHeader(L"DeepSeek (DSH)", L"显示账户余额、北京时间当日消费、近 7 日柱图及新版模型（deepseek-v4-pro / flash）明细。");
         drawToggleRow(IdDshEnable, L"启用 DeepSeek (DSH) 监控", L"与悬浮卡顶部 DSH 开关同步，支持合体或独立拖动。", draft.dshEnabled);
         drawDropdownRow(IdDshFollow, L"显示时机", L"默认始终常驻，也可仅随 Harness 运行显示。",
@@ -1833,9 +2061,9 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 7: MiMo
+    // PAGE 8: MiMo
     // =========================================================================
-    else if (page == 7) {
+    else if (page == 8) {
         pageHeader(L"MiMo", L"通过小米开放平台官方财务接口实时展示可用余额、今日消费、近 7 日柱图及模型明细。");
         drawToggleRow(IdMimoEnable, L"启用 MiMo 余额监控", L"与悬浮卡顶部 MiMo 开关同步；关闭后完全停止后台请求（0 唤醒）。", draft.mimoEnabled);
 
@@ -1854,11 +2082,11 @@ void SettingsWindow::render() {
     }
 
     // =========================================================================
-    // PAGE 8: 高级 (Advanced)
+    // PAGE 9: 高级 (Advanced)
     // =========================================================================
-    else if (page == 8) {
+    else if (page == 9) {
         pageHeader(L"高级", L"全局手动刷新、配置与程序目录访问、退出与便携卸载。");
-        drawActionRow(IdAdvRefresh, L"立即刷新全部数据源", L"立刻同步刷新 Antigravity、Codex、DeepSeek 与 MiMo 数据。", L"全部立即刷新");
+        drawActionRow(IdAdvRefresh, L"立即刷新全部数据源", L"立刻同步刷新 Antigravity、Codex、MiniMax、DeepSeek 与 MiMo 数据。", L"全部立即刷新");
         drawActionRow(IdAdvOpenDir, L"程序所在文件夹", L"在文件资源管理器中定位当前运行程序。", L"打开程序目录");
         drawActionRow(IdAdvOpenData, L"配置与历史数据目录", dataDirectory().wstring(), L"打开配置目录");
         drawActionRow(IdAdvUninstall, L"便携卸载程序", L"清理开机自启、配置与本程序，保留无关文件及软件本体。", L"卸载程序", true);
@@ -2010,6 +2238,17 @@ bool SettingsWindow::saveDraft() {
             draft.mimoEnabled = true;
         }
     }
+    if (mmxApiKeyEdit) {
+        wchar_t buf[4096]{};
+        GetWindowTextW(mmxApiKeyEdit, buf, 4096);
+        auto entered = normalizeMiniMaxCredential(utf8(buf));
+        if (clearMmxApiKey) {
+            saveMiniMaxApiKey("");
+        } else if (!entered.empty()) {
+            saveMiniMaxApiKey(entered);
+            draft.mmxEnabled = true;
+        }
+    }
     app->applySettings(draft, true);
     animPreviewStart = -1;
     KillTimer(window, 2);
@@ -2044,6 +2283,39 @@ void SettingsWindow::startMiMoKeyTest() {
     });
 }
 
+struct MiniMaxTestResult {
+    std::string apiKey;
+    MiniMaxState state;
+};
+
+void SettingsWindow::startMiniMaxTest() {
+    if (mmxTestBusy) return;
+    std::string candKey;
+    if (mmxApiKeyEdit) {
+        wchar_t buf[4096]{};
+        GetWindowTextW(mmxApiKeyEdit, buf, 4096);
+        candKey = normalizeMiniMaxCredential(utf8(buf));
+    }
+    if (candKey.empty() && !clearMmxApiKey) candKey = minimaxApiKey();
+    if (candKey.empty()) {
+        mmxStatus = L"请先在下方输入框粘贴 M Plan 订阅 Key";
+        render();
+        return;
+    }
+    mmxTestBusy = true;
+    mmxTestStop = false;
+    std::string reg = draft.mmxRegion;
+    mmxStatus = (reg == "global") ? L"正在连接 api.minimax.io 验证额度..." : L"正在连接 api.minimaxi.com 验证额度...";
+    render();
+    if (mmxTestThread.joinable()) mmxTestThread.join();
+    HWND hwnd = window;
+    mmxTestThread = std::thread([this, hwnd, candKey, reg]() {
+        auto st = readMiniMax(candKey, reg, mmxTestStop);
+        auto *res = new MiniMaxTestResult{candKey, std::move(st)};
+        if (!PostMessageW(hwnd, MsgMiniMaxTestDone, 0, reinterpret_cast<LPARAM>(res))) delete res;
+    });
+}
+
 void SettingsWindow::handleClick(POINT pt) {
     HitItem *hit = nullptr;
     for (auto &h : hits) if (PtInRect(&h.rect, pt)) { hit = &h; break; }
@@ -2053,7 +2325,7 @@ void SettingsWindow::handleClick(POINT pt) {
     POINT menuPt{hit->rect.left, hit->rect.bottom + 2};
     ClientToScreen(window, &menuPt);
 
-    if (id >= NavBase && id < NavBase + 9) { selectPage(id - NavBase); return; }
+    if (id >= NavBase && id < NavBase + 10) { selectPage(id - NavBase); return; }
     if (id >= IdStatsBarBase && id < IdStatsBarBase + 30) {
         int idx = id - IdStatsBarBase;
         statsSelectedDay = (statsSelectedDay == idx) ? -1 : idx;
@@ -2068,13 +2340,14 @@ void SettingsWindow::handleClick(POINT pt) {
         render();
         return;
     }
-    if (id >= IdStatsPlatBase && id < IdStatsPlatBase + 4) {
+    if (id >= IdStatsPlatBase && id < IdStatsPlatBase + 5) {
         statsPlatform = id - IdStatsPlatBase;
         statsSelectedDay = -1;
         if (statsPlatform == 0 || statsPlatform == 1)
             app->refreshLocalStatsAsync(statsPlatform == 0, statsPlatform == 1);
-        else if (statsRange == 30)
-            app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3);
+        else if (statsPlatform == 2 || statsPlatform == 3) {
+            if (statsRange == 30) app->requestRemote30Days(statsPlatform == 2, statsPlatform == 3);
+        }
         render();
         return;
     }
@@ -2112,9 +2385,12 @@ void SettingsWindow::handleClick(POINT pt) {
         case IdColAgy7d: if (pickColor(draft.agy7dColor)) render(); break;
         case IdColCdx5h: if (pickColor(draft.cdx5hColor)) render(); break;
         case IdColCdx7d: if (pickColor(draft.cdx7dColor)) render(); break;
+        case IdColMmx5h: if (pickColor(draft.mmx5hColor)) render(); break;
+        case IdColMmx7d: if (pickColor(draft.mmx7dColor)) render(); break;
         case IdColReset:
             draft.agy5hColor = "#60A5FA"; draft.agy7dColor = "#A78BFA";
             draft.cdx5hColor = "#EF4444"; draft.cdx7dColor = "#38BDF8";
+            draft.mmx5hColor = "#F43F5E"; draft.mmx7dColor = "#FB923C";
             render(); break;
         case IdWarnColor: draft.warnColoring = !draft.warnColoring; render(); break;
         case IdPreviewAnim:
@@ -2127,22 +2403,22 @@ void SettingsWindow::handleClick(POINT pt) {
         case IdShowRemaining: draft.prefMut().remaining = !draft.prefMut().remaining; render(); break;
         case IdShowPercent: draft.prefMut().percent = !draft.prefMut().percent; render(); break;
         case IdAnimate: draft.prefMut().animate = !draft.prefMut().animate; render(); break;
-        case IdOrderUpBase + 1: case IdOrderUpBase + 2: case IdOrderUpBase + 3: {
+        case IdOrderUpBase + 1: case IdOrderUpBase + 2: case IdOrderUpBase + 3: case IdOrderUpBase + 4: {
             int i = id - IdOrderUpBase;
             draft.sanitizeModuleOrder();
-            if (i > 0 && i < 4) std::swap(draft.moduleOrder[size_t(i)], draft.moduleOrder[size_t(i - 1)]);
+            if (i > 0 && i < 5) std::swap(draft.moduleOrder[size_t(i)], draft.moduleOrder[size_t(i - 1)]);
             render();
             break;
         }
-        case IdOrderDownBase + 0: case IdOrderDownBase + 1: case IdOrderDownBase + 2: {
+        case IdOrderDownBase + 0: case IdOrderDownBase + 1: case IdOrderDownBase + 2: case IdOrderDownBase + 3: {
             int i = id - IdOrderDownBase;
             draft.sanitizeModuleOrder();
-            if (i >= 0 && i < 3) std::swap(draft.moduleOrder[size_t(i)], draft.moduleOrder[size_t(i + 1)]);
+            if (i >= 0 && i < 4) std::swap(draft.moduleOrder[size_t(i)], draft.moduleOrder[size_t(i + 1)]);
             render();
             break;
         }
         case IdOrderReset:
-            draft.moduleOrder = {"agy", "cdx", "dsh", "mimo"};
+            draft.moduleOrder = {"agy", "cdx", "mmx", "dsh", "mimo"};
             render();
             break;
         case IdAppSubTabBase + 0: case IdAppSubTabBase + 1: case IdAppSubTabBase + 2:
@@ -2190,7 +2466,34 @@ void SettingsWindow::handleClick(POINT pt) {
         case IdNotifyGemReset: draft.notifyGeminiReset = !draft.notifyGeminiReset; render(); break;
         case IdNotifyClaReset: draft.notifyClaudeReset = !draft.notifyClaudeReset; render(); break;
         case IdNotifyCdxReset: draft.notifyCodexReset = !draft.notifyCodexReset; render(); break;
+        case IdNotifyMmxReset: draft.notifyMmxReset = !draft.notifyMmxReset; render(); break;
         case IdNotifyOnlyUsed: draft.notifyOnlyIfUsed = !draft.notifyOnlyIfUsed; render(); break;
+        case IdNotifyMmx5h:
+            syncThresholdEditsToDraft();
+            draft.notifyMmxLow5h = !draft.notifyMmxLow5h;
+            render();
+            break;
+        case IdNotifyMmx7d:
+            syncThresholdEditsToDraft();
+            draft.notifyMmxLow7d = !draft.notifyMmxLow7d;
+            render();
+            break;
+        case IdNotifyMmx5hPresetBase + 0: case IdNotifyMmx5hPresetBase + 1:
+        case IdNotifyMmx5hPresetBase + 2: case IdNotifyMmx5hPresetBase + 3: {
+            static const int vals[4] = {10, 20, 30, 50};
+            draft.notifyMmxLow5hThreshold = vals[id - IdNotifyMmx5hPresetBase];
+            loadThresholdEditsFromDraft();
+            render();
+            break;
+        }
+        case IdNotifyMmx7dPresetBase + 0: case IdNotifyMmx7dPresetBase + 1:
+        case IdNotifyMmx7dPresetBase + 2: case IdNotifyMmx7dPresetBase + 3: {
+            static const int vals[4] = {5, 10, 20, 30};
+            draft.notifyMmxLow7dThreshold = vals[id - IdNotifyMmx7dPresetBase];
+            loadThresholdEditsFromDraft();
+            render();
+            break;
+        }
         case IdNotifyAgy5h:
             syncThresholdEditsToDraft();
             draft.notifyAgyLow5h = !draft.notifyAgyLow5h;
@@ -2399,6 +2702,37 @@ void SettingsWindow::handleClick(POINT pt) {
             break;
         }
 
+        case IdMmxEnable:
+            if (draft.canToggleOff(BarKind::MiniMax) || !draft.mmxEnabled) { draft.mmxEnabled = !draft.mmxEnabled; render(); }
+            break;
+        case IdMmx5h: draft.mmxShow5h = !draft.mmxShow5h; render(); break;
+        case IdMmx7d: draft.mmxShow7d = !draft.mmxShow7d; render(); break;
+        case IdMmxShowStats: draft.mmxShowStats = !draft.mmxShowStats; render(); break;
+        case IdMmxRegion: {
+            int c = showChoiceMenu(window, menuPt, {L"国内站 (minimax.cn)", L"国际站 (minimax.io)"}, draft.mmxRegion == "global" ? 1 : 0);
+            if (c >= 0) { draft.mmxRegion = (c == 1) ? "global" : "cn"; render(); }
+            break;
+        }
+        case IdMmxInterval: {
+            int cur = 0;
+            std::vector<std::wstring> opts = {L"1 分钟", L"2 分钟", L"5 分钟"};
+            for (int i = 0; i < 3; ++i) if (DeepSeekIntervals[i] == draft.mmxInterval) cur = i;
+            int c = showChoiceMenu(window, menuPt, opts, cur);
+            if (c >= 0) { draft.mmxInterval = DeepSeekIntervals[c]; render(); }
+            break;
+        }
+        case IdMmxTest: startMiniMaxTest(); break;
+        case IdMmxPlan: {
+            static const std::vector<std::string> vals{"Go", "Explore", "Build", "Scale", "auto", "none"};
+            static const std::vector<std::wstring> lbls{L"Go", L"Explore", L"Build", L"Scale", L"自动检测", L"隐藏徽章"};
+            int cur = 0;
+            for (size_t i = 0; i < vals.size(); ++i) if (vals[i] == draft.mmxPlanBadge) cur = int(i);
+            int c = showChoiceMenu(window, menuPt, lbls, cur);
+            if (c >= 0) { draft.mmxPlanBadge = vals[c]; render(); }
+            break;
+        }
+        case IdMmxClearApi: clearMmxApiKey = !clearMmxApiKey; render(); break;
+
         case IdDshEnable:
             if (draft.canToggleOff(BarKind::DeepSeek) || !draft.dshEnabled) { draft.dshEnabled = !draft.dshEnabled; render(); }
             break;
@@ -2573,6 +2907,29 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 }
             } else if (res) {
                 self->mimoStatus = res->second.balanceError;
+            }
+            self->render();
+            return 0;
+        }
+        case MsgMiniMaxTestDone: {
+            std::unique_ptr<MiniMaxTestResult> res(reinterpret_cast<MiniMaxTestResult *>(lp));
+            self->mmxTestBusy = false;
+            if (res && res->state.error.empty() && (res->state.hour || res->state.week)) {
+                try {
+                    if (!res->apiKey.empty()) saveMiniMaxApiKey(res->apiKey);
+                    self->clearMmxApiKey = false;
+                    self->draft.mmxEnabled = true;
+                    if (self->mmxApiKeyEdit) SetWindowTextW(self->mmxApiKeyEdit, L"");
+                    std::wstring msg = L"连接成功！";
+                    if (res->state.hour) msg += L"5h " + numberLabel(res->state.hour, true) + L" · ";
+                    if (res->state.week) msg += L"7d " + numberLabel(res->state.week, true);
+                    self->mmxStatus = msg;
+                    self->app->applySettings(self->draft, true);
+                } catch (...) {
+                    self->mmxStatus = L"凭据管理器写入失败";
+                }
+            } else if (res) {
+                self->mmxStatus = res->state.error.empty() ? L"连接失败，请检查 API Key 与站点选择" : res->state.error;
             }
             self->render();
             return 0;

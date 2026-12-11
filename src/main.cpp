@@ -317,9 +317,9 @@ int runSelfTests(std::ostream &out) {
     // 10. Test DeepSeek & MiMo customizable low-balance Win11 alerts + anti-spam + recharge reset + v1.0 version
     {
         Settings s;
-        check(std::wstring(AppVersion) == L"1.2" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
+        check(std::wstring(AppVersion) == L"1.3" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
               std::abs(s.notifyDshLowThreshold - 5.0) < 0.001 && std::abs(s.notifyMimoLowThreshold - 5.0) < 0.001,
-              "AppVersion is v1.2 and DS/MiMo balance alerts default to 5.0 RMB");
+              "AppVersion is v1.3 and DS/MiMo balance alerts default to 5.0 RMB");
         s.dshEnabled = true; s.mimoEnabled = true;
         s.notifyDshLowThreshold = 10.0; s.notifyMimoLowThreshold = 5.0;
         auto sRt = Settings::fromJson(s.toJson());
@@ -376,8 +376,8 @@ int runSelfTests(std::ostream &out) {
         Settings s;
         s.moduleOrder = {"mimo", "dsh", "invalid", "mimo", "agy"};
         s.sanitizeModuleOrder();
-        check(s.moduleOrder.size() == 4 && s.moduleOrder[0] == "mimo" && s.moduleOrder[1] == "dsh" &&
-              s.moduleOrder[2] == "agy" && s.moduleOrder[3] == "cdx",
+        check(s.moduleOrder.size() == 5 && s.moduleOrder[0] == "mimo" && s.moduleOrder[1] == "dsh" &&
+              s.moduleOrder[2] == "agy" && s.moduleOrder[3] == "cdx" && s.moduleOrder[4] == "mmx",
               "moduleOrder sanitizes duplicates/invalid and appends missing modules");
 
         s.agyEnabled = true; s.cdxEnabled = false; s.dshEnabled = true; s.mimoEnabled = true;
@@ -413,6 +413,85 @@ int runSelfTests(std::ostream &out) {
         check(!isNotificationMuted(s, false, true, 2), "DND allows ¥0.00 alert during quiet hours when bypass is enabled");
         s.notifyQuietAllowZero = false;
         check(isNotificationMuted(s, false, true, 2), "DND mutes ¥0.00 alert during quiet hours when bypass is disabled");
+    }
+
+    // 11. MiniMax (M Plan) remains parser, reset cards parser, watermark stats & notifications
+    {
+        int64_t t0 = 1796630400;
+        json rj = json::parse(R"({
+            "plan_name": "Max",
+            "model_remains": [
+                {
+                    "model_name": "MiniMax-M2.7",
+                    "current_interval_total_count": 1000,
+                    "current_interval_usage_count": 680,
+                    "remains_time": 7200000,
+                    "current_weekly_total_count": 10000,
+                    "current_weekly_usage_count": 8200,
+                    "weekly_remains_time": 259200000
+                }
+            ]
+        })");
+        MiniMaxState ms;
+        bool ok = parseMiniMaxRemainsJson(rj, ms, t0);
+        check(ok && ms.hour && std::abs(ms.hour->remaining - 68.0) < 0.05 &&
+              ms.week && std::abs(ms.week->remaining - 82.0) < 0.05 &&
+              ms.plan == "Max",
+              "MiniMax remains JSON 5h/7d remaining & plan parse");
+
+        LocalUsageTracker tr;
+        ms.accountKey = "mmxA"; ms.updatedAt = t0; ms.error.clear();
+        tr.observeMiniMax(ms, t0, false);
+        MiniMaxState ms2 = ms;
+        ms2.hour->remaining = 54.0;
+        ms2.week->remaining = 75.0;
+        tr.observeMiniMax(ms2, t0 + 120, false);
+        auto mRec = tr.dailyQuota[localDateKey(t0)];
+        check(std::abs(mRec.mmx5h - 14.0) < 0.05 && std::abs(mRec.mmx7d - 7.0) < 0.05,
+              "LocalUsageTracker tracks MiniMax 5h and 7d quota consumption");
+
+        NotificationEngine ne;
+        Settings s;
+        s.mmxEnabled = true;
+        s.notifyEnabled = true;
+        s.notifyMmxLow5h = true; s.notifyMmxLow5hThreshold = 20;
+        check(ne.observeMiniMax(ms, s, t0).empty(), "MiniMax baseline emits zero notifications");
+
+        MiniMaxState msLow = ms;
+        msLow.hour->remaining = 18.0;
+        auto me1 = ne.observeMiniMax(msLow, s, t0 + 30);
+        check(me1.size() == 1 && me1[0].icon == ToastIconKind::MiniMax,
+              "MiniMax low 5h emits branded notification");
+
+        // Live M Plan percent-only format (total_count == 0, remaining_percent == 99)
+        json mpj = json::parse(R"({
+            "model_remains": [{
+                "end_time": 1796997603538,
+                "remains_time": 15183309,
+                "current_interval_total_count": 0,
+                "current_interval_usage_count": 0,
+                "model_name": "general",
+                "current_weekly_total_count": 0,
+                "current_weekly_usage_count": 0,
+                "weekly_end_time": 1797584403538,
+                "weekly_remains_time": 601983309,
+                "current_interval_remaining_percent": 99,
+                "current_weekly_remaining_percent": 99
+            }],
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+        })");
+        MiniMaxState mp;
+        bool okMp = parseMiniMaxRemainsJson(mpj, mp, t0);
+        check(okMp && mp.hour && std::abs(mp.hour->remaining - 99.0) < 0.05 &&
+              mp.week && std::abs(mp.week->remaining - 99.0) < 0.05 &&
+              mp.hour->resetsAt == 1796997603 && mp.week->resetsAt == 1797584403,
+              "MiniMax M Plan current_interval_remaining_percent & weekly_remaining_percent parse");
+
+        // Legacy 4-module config migration places mmx 3rd (right after cdx)
+        json legacyJ = json{{"moduleOrder", {"agy", "cdx", "dsh", "mimo"}}};
+        auto migrated = Settings::fromJson(legacyJ);
+        check(migrated.moduleOrder.size() == 5 && migrated.moduleOrder[2] == "mmx",
+              "Legacy 4-module moduleOrder migrates MiniMax to 3rd position (after Codex)");
     }
 
     out << (failed == 0 ? "ALL SELF-TESTS PASSED\n" : "SELF-TESTS FAILED\n");

@@ -388,6 +388,8 @@ void LocalUsageTracker::load(const fs::path &overrideFile) {
                             r.agyCla5h = std::max(0.0, it.value().value("agyCla5h", 0.0));
                             r.cdx7d = std::max(0.0, it.value().value("cdx7d", 0.0));
                             r.cdx5h = std::max(0.0, it.value().value("cdx5h", 0.0));
+                            r.mmx7d = std::max(0.0, it.value().value("mmx7d", 0.0));
+                            r.mmx5h = std::max(0.0, it.value().value("mmx5h", 0.0));
                             dailyQuota[it.key()] = r;
                         }
                         while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
@@ -402,6 +404,9 @@ void LocalUsageTracker::load(const fs::path &overrideFile) {
                         wmCla5h = watermarkFromJson(wm, "cla5h");
                         wmCdx7d = watermarkFromJson(wm, "cdx7d");
                         wmCdx5h = watermarkFromJson(wm, "cdx5h");
+                        lastMmxAccount = wm.value("mmxAccount", std::string());
+                        wmMmx7d = watermarkFromJson(wm, "mmx7d");
+                        wmMmx5h = watermarkFromJson(wm, "mmx5h");
                     }
                 }
             } catch (...) {}
@@ -494,18 +499,23 @@ void LocalUsageTracker::save(const fs::path &overrideFile) const {
             {"agyCla7d", r.agyCla7d},
             {"agyCla5h", r.agyCla5h},
             {"cdx7d", r.cdx7d},
-            {"cdx5h", r.cdx5h}
+            {"cdx5h", r.cdx5h},
+            {"mmx7d", r.mmx7d},
+            {"mmx5h", r.mmx5h}
         };
     }
     json watermarks = {
         {"agyAccount", lastAgyAccount},
         {"cdxAccount", lastCdxAccount},
+        {"mmxAccount", lastMmxAccount},
         {"gem7d", watermarkToJson(wmGem7d)},
         {"gem5h", watermarkToJson(wmGem5h)},
         {"cla7d", watermarkToJson(wmCla7d)},
         {"cla5h", watermarkToJson(wmCla5h)},
         {"cdx7d", watermarkToJson(wmCdx7d)},
-        {"cdx5h", watermarkToJson(wmCdx5h)}
+        {"cdx5h", watermarkToJson(wmCdx5h)},
+        {"mmx7d", watermarkToJson(wmMmx7d)},
+        {"mmx5h", watermarkToJson(wmMmx5h)}
     };
     json root = {{"version", 2}, {"days", days}, {"watermarks", watermarks}};
     fs::path dst = overrideFile.empty() ? (dataDirectory() / L"daily-usage.json") : overrideFile;
@@ -585,6 +595,53 @@ void LocalUsageTracker::observeCodex(const CodexState &state, int64_t now, bool 
     changed |= accumulateWatermark(wmCdx5h, state.hour, rec.cdx5h);
     while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
     if (changed && persist) save();
+}
+
+void LocalUsageTracker::observeMiniMax(const MiniMaxState &state, int64_t now, bool persist) {
+    if (!state.error.empty() || !state.updatedAt) return;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!lastMmxAccount.empty() && !state.accountKey.empty() && lastMmxAccount != state.accountKey) {
+        wmMmx7d = {}; wmMmx5h = {};
+    }
+    if (!state.accountKey.empty()) lastMmxAccount = state.accountKey;
+
+    auto &rec = dailyQuota[localDateKey(now)];
+    bool changed = false;
+    changed |= accumulateWatermark(wmMmx7d, state.week, rec.mmx7d);
+    changed |= accumulateWatermark(wmMmx5h, state.hour, rec.mmx5h);
+    while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
+    if (changed && persist) save();
+}
+
+LocalPlatformStats LocalUsageTracker::buildMiniMaxStats(int64_t now) {
+    LocalPlatformStats out;
+    initEmpty30Days(out.days30, now);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        for (int i = 0; i < 30; ++i) {
+            auto it = dailyQuota.find(out.days30[size_t(i)].date);
+            if (it != dailyQuota.end()) {
+                out.days30[size_t(i)].quota7dA = it->second.mmx7d;
+                out.days30[size_t(i)].quota5hA = it->second.mmx5h;
+            }
+        }
+    }
+    out.scannedAt = now;
+    return out;
+}
+
+LocalPlatformStats LocalUsageTracker::makeMockMiniMaxStats(int64_t now) {
+    LocalPlatformStats out;
+    initEmpty30Days(out.days30, now);
+    static const double q7[7] = {3.0, 6.5, 4.0, 8.5, 5.5, 3.5, 5.0};
+    static const double q5[7] = {12.0, 26.0, 16.0, 34.0, 22.0, 14.0, 24.0};
+    for (int i = 0; i < 7; ++i) {
+        auto &b = out.days30[size_t(23 + i)];
+        b.quota7dA = q7[i];
+        b.quota5hA = q5[i];
+    }
+    out.scannedAt = now;
+    return out;
 }
 
 static std::vector<TokenModelUsage> sortModelsDesc(const std::map<std::string, TokenModelUsage> &src) {

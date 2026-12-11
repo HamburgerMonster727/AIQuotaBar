@@ -2,6 +2,7 @@
 #include "core.hpp"
 #include "deepseek.hpp"
 #include "mimo.hpp"
+#include "minimax.hpp"
 #include "usage_stats.hpp"
 
 namespace aqb {
@@ -44,6 +45,7 @@ void drawAgyGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = 
 void drawCodexGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
 void drawDeepSeekGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
 void drawMiMoGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
+void drawMiniMaxGlyph(Graphics &g, RectF bounds, bool active = true, bool lightBg = false);
 void releaseBrandIcons();
 
 // Taskbar widget layout & rendering
@@ -53,21 +55,23 @@ struct WidgetLayout {
 };
 
 WidgetLayout measureBarWidget(BarKind kind, const Settings &s, const AgyState &agy,
-                              const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                              const CodexState &cdx, const MiniMaxState &mmx, const DeepSeekState &dsh, const MiMoState &mimo,
                               int dpi, int taskbarHeight);
 
 void paintBarWidget(Surface &surf, BarKind kind, const Settings &s,
-                    const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                    const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx, const DeepSeekState &dsh, const MiMoState &mimo,
                     const SlotAnim &anim, int64_t nowMs, int dpi, bool hover, bool previewMode = false);
 
 // Interactive Acrylic Flyout Card hit-test rects
 struct FlyoutHitMap {
-    RECT chipAgy{}, chipCdx{}, chipDsh{}, chipMimo{};
+    RECT chipAgy{}, chipCdx{}, chipMmx{}, chipDsh{}, chipMimo{};
     RECT mergeSplitBtn{};
     RECT agyDetailBtn{}, agyMetricTokBtn{}, agyMetricPctBtn{}, agyScrollArea{};
     std::array<RECT, 7> agyBars{};
     RECT cdxDetailBtn{}, cdxMetricTokBtn{}, cdxMetricPctBtn{}, cdxScrollArea{};
     std::array<RECT, 7> cdxBars{};
+    RECT mmxDetailBtn{}, mmxScrollArea{};
+    std::array<RECT, 7> mmxBars{};
     RECT dshDetailBtn{};
     RECT dshScrollArea{};
     std::array<RECT, 7> dshBars{};
@@ -77,6 +81,7 @@ struct FlyoutHitMap {
     RECT refreshBtn{};
     int agyMaxScroll = 0;
     int cdxMaxScroll = 0;
+    int mmxMaxScroll = 0;
     int dshMaxScroll = 0;
     int mimoMaxScroll = 0;
 };
@@ -88,19 +93,23 @@ struct FlyoutMetrics {
 
 struct FlyoutViewState {
     bool showGuardToast = false;
-    int agyScroll = 0, cdxScroll = 0, dshScroll = 0, mimoScroll = 0;
-    int agySelectedDay = -1, cdxSelectedDay = -1, dshSelectedDay = -1, mimoSelectedDay = -1;
+    int agyScroll = 0, cdxScroll = 0, mmxScroll = 0, dshScroll = 0, mimoScroll = 0;
+    int agySelectedDay = -1, cdxSelectedDay = -1, mmxSelectedDay = -1, dshSelectedDay = -1, mimoSelectedDay = -1;
     int hoverTarget = 0;
 };
 
 FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                            const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx,
+                            const DeepSeekState &dsh, const MiMoState &mimo,
                             const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                            const LocalPlatformStats &mmxStats,
                             const FlyoutViewState &vs, int dpi, int maxWorkHeight = 0);
 
 void paintFlyout(Surface &surf, BackdropMode backdrop, BarKind focusedKind, const Settings &s,
-                 const AgyState &agy, const CodexState &cdx, const DeepSeekState &dsh, const MiMoState &mimo,
+                 const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx,
+                 const DeepSeekState &dsh, const MiMoState &mimo,
                  const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
+                 const LocalPlatformStats &mmxStats,
                  const FlyoutViewState &vs, int dpi, FlyoutHitMap &hits);
 
 } // namespace aqb

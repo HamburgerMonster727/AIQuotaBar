@@ -40,8 +40,8 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 using namespace Gdiplus;
 
-constexpr wchar_t AppVersion[] = L"1.2";
-constexpr char AppVersionUtf8[] = "1.2";
+constexpr wchar_t AppVersion[] = L"1.3";
+constexpr char AppVersionUtf8[] = "1.3";
 constexpr wchar_t AppName[] = L"AI Quota Bar";
 constexpr wchar_t AppUserModelId[] = L"AIQuotaBar.Native.Win11";
 
@@ -53,6 +53,7 @@ constexpr UINT MsgOpenSettings = WM_APP + 5;
 constexpr UINT MsgMiMoUpdate = WM_APP + 6;
 constexpr UINT MsgStats30Update = WM_APP + 7;
 constexpr UINT MsgLocalStatsUpdate = WM_APP + 8;
+constexpr UINT MsgMiniMaxUpdate = WM_APP + 9;
 constexpr UINT MsgTray = WM_APP + 12;
 constexpr UINT MsgNetChanged = WM_APP + 13;
 
@@ -61,7 +62,7 @@ constexpr UINT CmdTrayRefresh = 40002;
 constexpr UINT CmdTrayToggleHide = 40003;
 constexpr UINT CmdTrayExit = 40004;
 
-enum class BarKind { Merged, Agy, Codex, DeepSeek, MiMo };
+enum class BarKind { Merged, Agy, Codex, MiniMax, DeepSeek, MiMo };
 
 struct StylePref {
     bool remaining = true;
@@ -173,13 +174,15 @@ struct Settings {
     std::string agy7dColor = "#A78BFA";
     std::string cdx5hColor = "#EF4444";
     std::string cdx7dColor = "#38BDF8";
+    std::string mmx5hColor = "#F43F5E";
+    std::string mmx7dColor = "#FB923C";
     bool warnColoring = true;
     int backgroundOpacity = 0;      // 0..100
     int iconOpacity = 100;          // 10..100
     bool showBrandIcons = true;
     bool letters = true;
     std::vector<StylePref> prefs = std::vector<StylePref>(7);
-    std::vector<std::string> moduleOrder = {"agy", "cdx", "dsh", "mimo"};
+    std::vector<std::string> moduleOrder = {"agy", "cdx", "mmx", "dsh", "mimo"};
 
     // General
     std::string displayMode = "all"; // "all", "primary", "selected"
@@ -194,6 +197,7 @@ struct Settings {
     bool notifyGeminiReset = true;
     bool notifyClaudeReset = true;
     bool notifyCodexReset = true;
+    bool notifyMmxReset = true;
     bool notifyOnlyIfUsed = true;
     bool notifyLow5h = true;        // legacy fallback
     bool notifyLow7d = true;        // legacy fallback
@@ -205,9 +209,13 @@ struct Settings {
     int notifyCdxLow5hThreshold = 20; // 1..99 (%)
     bool notifyCdxLow7d = true;
     int notifyCdxLow7dThreshold = 10; // 1..99 (%)
-    bool notifyCardAdded = true;    // real-time check
-    bool notifyCardTomorrow = true; // 1 calendar day diff
-    bool notifyCardOneHour = true;  // <= 60 mins
+    bool notifyMmxLow5h = true;
+    int notifyMmxLow5hThreshold = 20; // 1..99 (%)
+    bool notifyMmxLow7d = true;
+    int notifyMmxLow7dThreshold = 10; // 1..99 (%)
+    bool notifyCardAdded = true;    // Codex reset card real-time check
+    bool notifyCardTomorrow = true; // Codex reset card 1 calendar day diff
+    bool notifyCardOneHour = true;  // Codex reset card <= 60 mins
     bool notifyDshLowBalance = true;
     double notifyDshLowThreshold = 5.0;  // RMB
     bool notifyMimoLowBalance = true;
@@ -244,6 +252,16 @@ struct Settings {
     std::wstring cdxPath;
     int cdxInterval = 30;
 
+    // MiniMax (M Plan)
+    bool mmxEnabled = false;
+    bool mmxShow5h = true;
+    bool mmxShow7d = true;
+    bool mmxShowStats = true;
+    std::string mmxPlanBadge = "Go";    // "Go", "Explore", "Build", "Scale", "auto", "none"
+    std::string mmxRegion = "cn"; // "cn" (minimaxi.com) or "global" (minimax.io)
+    bool mmxDetailOpen = false;
+    int mmxInterval = 60;
+
     // DeepSeek (DSH)
     bool dshEnabled = true;
     bool dshFollowHarness = false;  // false = always show
@@ -271,19 +289,20 @@ struct Settings {
     StylePref &prefMut() { return prefs[styleIndex()]; }
 
     int enabledCount() const {
-        return int(agyEnabled) + int(cdxEnabled) + int(dshEnabled) + int(mimoEnabled);
+        return int(agyEnabled) + int(cdxEnabled) + int(mmxEnabled) + int(dshEnabled) + int(mimoEnabled);
     }
     bool canToggleOff(BarKind k) const {
         if (enabledCount() <= 1) {
             if (k == BarKind::Agy && agyEnabled) return false;
             if (k == BarKind::Codex && cdxEnabled) return false;
+            if (k == BarKind::MiniMax && mmxEnabled) return false;
             if (k == BarKind::DeepSeek && dshEnabled) return false;
             if (k == BarKind::MiMo && mimoEnabled) return false;
         }
         return true;
     }
     void sanitizeModuleOrder() {
-        static const std::array<std::string, 4> kAll = {"agy", "cdx", "dsh", "mimo"};
+        static const std::array<std::string, 5> kAll = {"agy", "cdx", "mmx", "dsh", "mimo"};
         std::vector<std::string> clean;
         for (const auto &id : moduleOrder) {
             bool valid = std::find(kAll.begin(), kAll.end(), id) != kAll.end();
@@ -296,7 +315,7 @@ struct Settings {
         moduleOrder = std::move(clean);
     }
     std::vector<BarKind> orderedActiveBars() const {
-        static const std::array<std::string, 4> kAll = {"agy", "cdx", "dsh", "mimo"};
+        static const std::array<std::string, 5> kAll = {"agy", "cdx", "mmx", "dsh", "mimo"};
         std::vector<std::string> order = moduleOrder;
         for (const auto &id : kAll) {
             if (std::find(order.begin(), order.end(), id) == order.end()) order.push_back(id);
@@ -305,6 +324,7 @@ struct Settings {
         for (const auto &id : order) {
             if (id == "agy" && agyEnabled) active.push_back(BarKind::Agy);
             else if (id == "cdx" && cdxEnabled) active.push_back(BarKind::Codex);
+            else if (id == "mmx" && mmxEnabled) active.push_back(BarKind::MiniMax);
             else if (id == "dsh" && dshEnabled) active.push_back(BarKind::DeepSeek);
             else if (id == "mimo" && mimoEnabled) active.push_back(BarKind::MiMo);
         }
@@ -312,7 +332,7 @@ struct Settings {
         return active;
     }
     void ensureAtLeastOne() {
-        if (!agyEnabled && !cdxEnabled && !dshEnabled && !mimoEnabled) agyEnabled = true;
+        if (!agyEnabled && !cdxEnabled && !mmxEnabled && !dshEnabled && !mimoEnabled) agyEnabled = true;
         sanitizeModuleOrder();
     }
     bool cdxHourVisible(const CodexState &c) const {
@@ -353,10 +373,11 @@ std::wstring numberLabel(const std::optional<WindowQuota> &q, bool percent = tru
 std::wstring percentPrecise(const std::optional<WindowQuota> &q);
 
 struct SlotAnim {
-    double lastAgy5h = -1, lastAgy7d = -1, lastCdx5h = -1, lastCdx7d = -1;
-    int64_t agy5hStart = -1, agy7dStart = -1, cdx5hStart = -1, cdx7dStart = -1;
-    void restartAll(int64_t now) { agy5hStart = agy7dStart = cdx5hStart = cdx7dStart = now; }
+    double lastAgy5h = -1, lastAgy7d = -1, lastCdx5h = -1, lastCdx7d = -1, lastMmx5h = -1, lastMmx7d = -1;
+    int64_t agy5hStart = -1, agy7dStart = -1, cdx5hStart = -1, cdx7dStart = -1, mmx5hStart = -1, mmx7dStart = -1;
+    void restartAll(int64_t now) { agy5hStart = agy7dStart = cdx5hStart = cdx7dStart = mmx5hStart = mmx7dStart = now; }
     void observe(const AgyState &a, const CodexState &c, bool enabled, int64_t now);
+    void observeMmx(const std::optional<WindowQuota> &q5h, const std::optional<WindowQuota> &q7d, bool enabled, int64_t now);
     double progress(int64_t start, int64_t now) const;
     bool running(int64_t now) const;
 };

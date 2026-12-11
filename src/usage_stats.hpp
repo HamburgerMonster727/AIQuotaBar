@@ -1,5 +1,6 @@
 #pragma once
 #include "core.hpp"
+#include "minimax.hpp"
 
 namespace aqb {
 
@@ -41,6 +42,8 @@ struct DailyQuotaRecord {
     double agyCla5h = 0.0;
     double cdx7d = 0.0;
     double cdx5h = 0.0;
+    double mmx7d = 0.0;
+    double mmx5h = 0.0;
 };
 
 std::wstring formatTokensCompact(int64_t tokens);
@@ -63,6 +66,8 @@ struct LocalUsageTracker {
     WindowWatermark wmGem7d, wmGem5h, wmCla7d, wmCla5h;
     std::string lastCdxAccount;
     WindowWatermark wmCdx7d, wmCdx5h;
+    std::string lastMmxAccount;
+    WindowWatermark wmMmx7d, wmMmx5h;
 
     struct CachedDayModel {
         std::map<std::string, TokenModelUsage> byModel;
@@ -89,12 +94,15 @@ struct LocalUsageTracker {
 
     void observeAgy(const AgyState &state, int64_t now = utcNow(), bool persist = true);
     void observeCodex(const CodexState &state, int64_t now = utcNow(), bool persist = true);
+    void observeMiniMax(const MiniMaxState &state, int64_t now = utcNow(), bool persist = true);
 
     LocalPlatformStats scanAgy(int64_t now = utcNow(), const fs::path &overrideBrainDir = {});
     LocalPlatformStats scanCodex(int64_t now = utcNow(), const fs::path &overrideSessionsDir = {});
+    LocalPlatformStats buildMiniMaxStats(int64_t now = utcNow());
 
     static LocalPlatformStats makeMockAgyStats(int64_t now = utcNow());
     static LocalPlatformStats makeMockCodexStats(int64_t now = utcNow());
+    static LocalPlatformStats makeMockMiniMaxStats(int64_t now = utcNow());
 };
 
 // Pure file parsers (exposed for self-tests)

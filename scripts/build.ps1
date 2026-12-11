@@ -27,7 +27,7 @@ try {
     )
     if ($DebugBuild) { $opts += @('-O0', '-g') } else { $opts += @('-Os', '-s') }
 
-    $sources = @('core.cpp', 'deepseek.cpp', 'mimo.cpp', 'usage_stats.cpp', 'providers.cpp', 'history_notify.cpp', 'taskbar_uia.cpp', 'drawing.cpp', 'app.cpp', 'settings_window.cpp', 'main.cpp')
+    $sources = @('core.cpp', 'deepseek.cpp', 'mimo.cpp', 'minimax.cpp', 'usage_stats.cpp', 'providers.cpp', 'history_notify.cpp', 'taskbar_uia.cpp', 'drawing.cpp', 'app.cpp', 'settings_window.cpp', 'main.cpp')
     $objects = @()
     Write-Host "[2/3] Compiling C++17 modules..." -ForegroundColor Cyan
     foreach ($s in $sources) {

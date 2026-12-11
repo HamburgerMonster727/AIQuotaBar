@@ -8,16 +8,22 @@ struct SettingsWindow {
     HWND window = nullptr;
     HWND tokenEdit = nullptr;
     HWND mimoKeyEdit = nullptr;
+    HWND mmxApiKeyEdit = nullptr;
     HWND agy5hThreshEdit = nullptr;
     HWND agy7dThreshEdit = nullptr;
     HWND cdx5hThreshEdit = nullptr;
     HWND cdx7dThreshEdit = nullptr;
+    HWND mmx5hThreshEdit = nullptr;
+    HWND mmx7dThreshEdit = nullptr;
     HWND dshThreshEdit = nullptr;
     HWND mimoThreshEdit = nullptr;
+    RECT mmxApiKeyRect{};
     RECT agy5hThreshRect{};
     RECT agy7dThreshRect{};
     RECT cdx5hThreshRect{};
     RECT cdx7dThreshRect{};
+    RECT mmx5hThreshRect{};
+    RECT mmx7dThreshRect{};
     RECT dshThreshRect{};
     RECT mimoThreshRect{};
     HFONT editFont = nullptr;
@@ -25,12 +31,13 @@ struct SettingsWindow {
     BackdropMode backdrop = BackdropMode::Solid;
     MonitorInfoEx monitor;
     int dpi = 96;
-    int page = 0; // 0:外观 1:常规 2:通知 3:数据统计 4:AGY 5:CDX 6:DSH 7:MiMo 8:高级
+    int page = 0; // 0:外观 1:常规 2:通知 3:数据统计 4:AGY 5:CDX 6:MiniMax 7:DSH 8:MiMo 9:高级
     int scrollY = 0;
     int maxScroll = 0;
     bool startupDraft = false;
     bool clearDshCred = false;
     bool clearMimoCred = false;
+    bool clearMmxApiKey = false;
     Settings draft;
 
     // Interactive states
@@ -40,6 +47,7 @@ struct SettingsWindow {
     int appearSubTab = 0;       // 0:布局与排序 1:样式与配色 2:显示细节
     bool previewWarnSim = false;// simulate low-quota & ¥0.00 in Appearance preview dock
     int notifySubTab = 0;       // 0:预警阈值 1:重置与重置卡 2:勿扰模式
+    int notifyBodyTop = 0;      // sticky top clip Y for Page 2 native EDIT controls
 
     // Data Statistics (Page 3) interactive states
     int statsPlatform = -1;     // -1:总览 0:AGY 1:Codex 2:DeepSeek 3:MiMo
@@ -57,6 +65,10 @@ struct SettingsWindow {
     std::atomic<bool> mimoTestStop{false};
     bool mimoTestBusy = false;
     std::wstring mimoStatus;
+    std::thread mmxTestThread;
+    std::atomic<bool> mmxTestStop{false};
+    bool mmxTestBusy = false;
+    std::wstring mmxStatus;
 
     struct HitItem {
         int id = 0;
@@ -88,6 +100,7 @@ struct SettingsWindow {
     bool browseExe(std::wstring &target, const wchar_t *title);
     void startBrowserTokenFetch();
     void startMiMoKeyTest();
+    void startMiniMaxTest();
     bool saveDraft();
 
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);

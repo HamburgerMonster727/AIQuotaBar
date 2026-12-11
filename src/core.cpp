@@ -221,6 +221,8 @@ Settings Settings::fromJson(const json &j) {
     s.agy7dColor = jStr(j, "agy7dColor", "#A78BFA");
     s.cdx5hColor = jStr(j, "cdx5hColor", "#EF4444");
     s.cdx7dColor = jStr(j, "cdx7dColor", "#38BDF8");
+    s.mmx5hColor = jStr(j, "mmx5hColor", "#F43F5E");
+    s.mmx7dColor = jStr(j, "mmx7dColor", "#FB923C");
     s.warnColoring = jBool(j, "warnColoring", true);
     s.backgroundOpacity = jInt(j, "backgroundOpacity", 0, 0, 100);
     s.iconOpacity = jInt(j, "iconOpacity", 100, 10, 100);
@@ -242,6 +244,12 @@ Settings Settings::fromJson(const json &j) {
         s.moduleOrder.clear();
         for (auto &m : j["moduleOrder"])
             if (m.is_string()) s.moduleOrder.push_back(m.get<std::string>());
+        // Smooth upgrade from 4-module configs: place newly added MiniMax 3rd (right after Codex)
+        if (std::find(s.moduleOrder.begin(), s.moduleOrder.end(), "mmx") == s.moduleOrder.end()) {
+            auto cdxIt = std::find(s.moduleOrder.begin(), s.moduleOrder.end(), "cdx");
+            if (cdxIt != s.moduleOrder.end()) s.moduleOrder.insert(cdxIt + 1, "mmx");
+            else s.moduleOrder.insert(s.moduleOrder.begin() + std::min<size_t>(2, s.moduleOrder.size()), "mmx");
+        }
     }
     s.sanitizeModuleOrder();
 
@@ -263,6 +271,7 @@ Settings Settings::fromJson(const json &j) {
     s.notifyGeminiReset = jBool(j, "notifyGeminiReset", true);
     s.notifyClaudeReset = jBool(j, "notifyClaudeReset", true);
     s.notifyCodexReset = jBool(j, "notifyCodexReset", true);
+    s.notifyMmxReset = jBool(j, "notifyMmxReset", true);
     s.notifyOnlyIfUsed = jBool(j, "notifyOnlyIfUsed", true);
     s.notifyLow5h = jBool(j, "notifyLow5h", true);
     s.notifyLow7d = jBool(j, "notifyLow7d", true);
@@ -274,6 +283,10 @@ Settings Settings::fromJson(const json &j) {
     s.notifyCdxLow5hThreshold = jInt(j, "notifyCdxLow5hThreshold", 20, 1, 99);
     s.notifyCdxLow7d = jBool(j, "notifyCdxLow7d", s.notifyLow7d);
     s.notifyCdxLow7dThreshold = jInt(j, "notifyCdxLow7dThreshold", 10, 1, 99);
+    s.notifyMmxLow5h = jBool(j, "notifyMmxLow5h", s.notifyLow5h);
+    s.notifyMmxLow5hThreshold = jInt(j, "notifyMmxLow5hThreshold", 20, 1, 99);
+    s.notifyMmxLow7d = jBool(j, "notifyMmxLow7d", s.notifyLow7d);
+    s.notifyMmxLow7dThreshold = jInt(j, "notifyMmxLow7dThreshold", 10, 1, 99);
     s.notifyCardAdded = jBool(j, "notifyCardAdded", true);
     s.notifyCardTomorrow = jBool(j, "notifyCardTomorrow", true);
     s.notifyCardOneHour = jBool(j, "notifyCardOneHour", true);
@@ -313,6 +326,16 @@ Settings Settings::fromJson(const json &j) {
     s.cdxPath = wide(jStr(j, "cdxPath", ""));
     s.cdxInterval = jInt(j, "cdxInterval", 30, 15, 300);
 
+    s.mmxEnabled = jBool(j, "mmxEnabled", false);
+    s.mmxShow5h = jBool(j, "mmxShow5h", true);
+    s.mmxShow7d = jBool(j, "mmxShow7d", true);
+    s.mmxShowStats = jBool(j, "mmxShowStats", true);
+    s.mmxPlanBadge = jStr(j, "mmxPlanBadge", "Go");
+    s.mmxRegion = jStr(j, "mmxRegion", "cn");
+    if (s.mmxRegion != "cn" && s.mmxRegion != "global") s.mmxRegion = "cn";
+    s.mmxDetailOpen = jBool(j, "mmxDetailOpen", false);
+    s.mmxInterval = jInt(j, "mmxInterval", 60, 30, 300);
+
     s.dshEnabled = jBool(j, "dshEnabled", true);
     s.dshFollowHarness = jBool(j, "dshFollowHarness", false);
     s.dshShowIcon = jBool(j, "dshShowIcon", true);
@@ -347,6 +370,8 @@ json Settings::toJson() const {
         {"agy7dColor", agy7dColor},
         {"cdx5hColor", cdx5hColor},
         {"cdx7dColor", cdx7dColor},
+        {"mmx5hColor", mmx5hColor},
+        {"mmx7dColor", mmx7dColor},
         {"warnColoring", warnColoring},
         {"backgroundOpacity", backgroundOpacity},
         {"iconOpacity", iconOpacity},
@@ -364,9 +389,10 @@ json Settings::toJson() const {
         {"notifyGeminiReset", notifyGeminiReset},
         {"notifyClaudeReset", notifyClaudeReset},
         {"notifyCodexReset", notifyCodexReset},
+        {"notifyMmxReset", notifyMmxReset},
         {"notifyOnlyIfUsed", notifyOnlyIfUsed},
-        {"notifyLow5h", notifyAgyLow5h || notifyCdxLow5h},
-        {"notifyLow7d", notifyAgyLow7d || notifyCdxLow7d},
+        {"notifyLow5h", notifyAgyLow5h || notifyCdxLow5h || notifyMmxLow5h},
+        {"notifyLow7d", notifyAgyLow7d || notifyCdxLow7d || notifyMmxLow7d},
         {"notifyAgyLow5h", notifyAgyLow5h},
         {"notifyAgyLow5hThreshold", notifyAgyLow5hThreshold},
         {"notifyAgyLow7d", notifyAgyLow7d},
@@ -375,6 +401,10 @@ json Settings::toJson() const {
         {"notifyCdxLow5hThreshold", notifyCdxLow5hThreshold},
         {"notifyCdxLow7d", notifyCdxLow7d},
         {"notifyCdxLow7dThreshold", notifyCdxLow7dThreshold},
+        {"notifyMmxLow5h", notifyMmxLow5h},
+        {"notifyMmxLow5hThreshold", notifyMmxLow5hThreshold},
+        {"notifyMmxLow7d", notifyMmxLow7d},
+        {"notifyMmxLow7dThreshold", notifyMmxLow7dThreshold},
         {"notifyCardAdded", notifyCardAdded},
         {"notifyCardTomorrow", notifyCardTomorrow},
         {"notifyCardOneHour", notifyCardOneHour},
@@ -407,6 +437,14 @@ json Settings::toJson() const {
         {"cdxDetailOpen", cdxDetailOpen},
         {"cdxPath", utf8(cdxPath)},
         {"cdxInterval", cdxInterval},
+        {"mmxEnabled", mmxEnabled},
+        {"mmxShow5h", mmxShow5h},
+        {"mmxShow7d", mmxShow7d},
+        {"mmxShowStats", mmxShowStats},
+        {"mmxPlanBadge", mmxPlanBadge},
+        {"mmxRegion", mmxRegion},
+        {"mmxDetailOpen", mmxDetailOpen},
+        {"mmxInterval", mmxInterval},
         {"dshEnabled", dshEnabled},
         {"dshFollowHarness", dshFollowHarness},
         {"dshShowIcon", dshShowIcon},
@@ -653,6 +691,17 @@ void SlotAnim::observe(const AgyState &a, const CodexState &c, bool enabled, int
     check(c.week, lastCdx7d, cdx7dStart);
 }
 
+void SlotAnim::observeMmx(const std::optional<WindowQuota> &q5h, const std::optional<WindowQuota> &q7d, bool enabled, int64_t now) {
+    auto check = [&](const std::optional<WindowQuota> &q, double &last, int64_t &start) {
+        if (!q) return;
+        if (enabled && (last < 0 || (q->remaining >= 99.0 && last < 95.0)))
+            start = now;
+        last = q->remaining;
+    };
+    check(q5h, lastMmx5h, mmx5hStart);
+    check(q7d, lastMmx7d, mmx7dStart);
+}
+
 double SlotAnim::progress(int64_t start, int64_t now) const {
     if (start < 0 || !motionEnabled()) return 1.0;
     double t = std::clamp(double(now - start) / 620.0, 0.0, 1.0);
@@ -661,7 +710,8 @@ double SlotAnim::progress(int64_t start, int64_t now) const {
 
 bool SlotAnim::running(int64_t now) const {
     auto active = [&](int64_t s) { return s >= 0 && now - s < 650; };
-    return motionEnabled() && (active(agy5hStart) || active(agy7dStart) || active(cdx5hStart) || active(cdx7dStart));
+    return motionEnabled() && (active(agy5hStart) || active(agy7dStart) || active(cdx5hStart) || active(cdx7dStart) ||
+                               active(mmx5hStart) || active(mmx7dStart));
 }
 
 } // namespace aqb

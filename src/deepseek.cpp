@@ -867,4 +867,125 @@ BrowserTokenResult acquireDefaultBrowserDeepSeekToken(HWND owner, std::atomic<bo
     return {{}, L"未在 Edge/Chrome 中检测到有效 DeepSeek 登录态，请在打开的网页登录后重试，或手动粘贴 userToken。"};
 }
 
+std::map<std::string, std::string> scanBrowserLocalStorage(const std::string &origin, std::atomic<bool> &stop) {
+    std::map<std::string, std::string> out;
+    PWSTR local = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) || !local) return out;
+    fs::path localDir(local);
+    CoTaskMemFree(local);
+
+    std::vector<fs::path> userDatas = {
+        localDir / L"Microsoft" / L"Edge" / L"User Data",
+        localDir / L"Google" / L"Chrome" / L"User Data"
+    };
+    std::string pfx = "_" + origin + '\0';
+
+    auto decodeStr = [](const std::string &raw) -> std::string {
+        if (raw.empty()) return {};
+        if (raw.front() == '\1') return raw.substr(1);
+        if (raw.front() == '\0' && raw.size() % 2 == 1) {
+            std::string s;
+            s.reserve(raw.size() / 2);
+            for (size_t i = 1; i < raw.size(); i += 2) s.push_back(raw[i]);
+            return s;
+        }
+        return raw;
+    };
+
+    struct Entry { uint64_t seq = 0; std::string val; };
+    std::map<std::string, Entry> latest;
+
+    auto offerEntry = [&](View key, View data, uint64_t seq, unsigned type) {
+        if (key.size() <= pfx.size() || key.substr(0, pfx.size()) != pfx) return;
+        std::string k = decodeStr(std::string(key.substr(pfx.size())));
+        if (k.empty()) return;
+        auto it = latest.find(k);
+        if (it == latest.end() || seq > it->second.seq) {
+            latest[k] = {seq, type ? decodeStr(std::string(data)) : std::string()};
+        }
+    };
+
+    std::error_code ec;
+    for (auto &ud : userDatas) {
+        if (stop || !fs::is_directory(ud, ec)) continue;
+        std::string prof = "Default";
+        try {
+            size_t b = DbLimit;
+            auto ls = json::parse(readSharedFile(ud / L"Local State", b), nullptr, false);
+            if (ls.is_object() && ls.contains("profile") && ls["profile"].is_object()) {
+                if (ls["profile"].contains("last_used") && ls["profile"]["last_used"].is_string())
+                    prof = ls["profile"]["last_used"].get<std::string>();
+            }
+        } catch (...) {}
+
+        fs::path db = ud / wide(prof) / L"Local Storage" / L"leveldb";
+        if (!fs::exists(db, ec)) continue;
+        try {
+            size_t budget = 256 * 1024 * 1024;
+            auto cur = readSharedFile(db / L"CURRENT", budget);
+            req(cur.size() > 10 && cur.back() == '\n');
+            auto mname = cur.substr(0, cur.size() - 1);
+            auto mbytes = readSharedFile(db / wide(mname), budget);
+            std::set<uint64_t> tables;
+            uint64_t logNo = 0, prevLog = 0;
+            walkRecords(mbytes, [&](View in) {
+                while (!in.empty()) {
+                    auto tag = uvarint(in);
+                    if (tag == 1) fieldV(in);
+                    else if (tag == 2) logNo = uvarint(in);
+                    else if (tag == 9) prevLog = uvarint(in);
+                    else if (tag == 3 || tag == 4) uvarint(in);
+                    else if (tag == 5) { uvarint(in); fieldV(in); }
+                    else if (tag == 6) { uvarint(in); tables.erase(uvarint(in)); }
+                    else if (tag == 7) { uvarint(in); auto num = uvarint(in); uvarint(in); fieldV(in); fieldV(in); tables.insert(num); }
+                    else req(false);
+                }
+            });
+            for (auto n : tables) {
+                if (stop) break;
+                std::wostringstream ss; ss << std::setw(6) << std::setfill(L'0') << n;
+                auto p = db / (ss.str() + L".ldb");
+                if (!fs::exists(p, ec)) p = db / (ss.str() + L".sst");
+                if (!fs::exists(p, ec)) continue;
+                auto file = readSharedFile(p, budget);
+                req(file.size() >= 48 && ufixed(file, file.size() - 8, 8) == 0xdb4775248b80fb57ULL);
+                auto footer = View(file).substr(file.size() - 48, 40);
+                readHandle(footer);
+                auto idx = readTableBlock(file, readHandle(footer));
+                walkBlockEntries(idx, [&](View, View val) {
+                    auto dblk = readTableBlock(file, readHandle(val));
+                    walkBlockEntries(dblk, [&](View k, View v) {
+                        if (k.size() < 8) return;
+                        auto tag = ufixed(k, k.size() - 8, 8);
+                        offerEntry(k.substr(0, k.size() - 8), v, tag >> 8, unsigned(tag & 255));
+                    });
+                });
+            }
+            for (auto &ent : fs::directory_iterator(db, ec)) {
+                if (stop) break;
+                if (ent.path().extension() != L".log") continue;
+                auto stem = utf8(ent.path().stem().wstring());
+                uint64_t n = 0;
+                try { n = std::stoull(stem); } catch (...) { continue; }
+                if (n < logNo && n != prevLog) continue;
+                auto data = readSharedFile(ent.path(), budget);
+                walkRecords(data, [&](View in) {
+                    if (in.size() < 12) return;
+                    auto seq = ufixed(in, 0, 8), cnt = ufixed(in, 8, 4); in.remove_prefix(12);
+                    for (uint64_t i = 0; i < cnt && !in.empty(); ++i) {
+                        auto type = uint8_t(in.front()); in.remove_prefix(1);
+                        auto k = fieldV(in); auto v = type ? fieldV(in) : View();
+                        offerEntry(k, v, seq + i, type);
+                    }
+                });
+            }
+        } catch (...) {}
+    }
+
+    for (const auto &[k, e] : latest) {
+        if (!e.val.empty()) out[k] = e.val;
+    }
+    return out;
+}
+
 } // namespace aqb

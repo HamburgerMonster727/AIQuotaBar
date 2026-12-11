@@ -62,10 +62,12 @@ struct FlyoutController {
     int hoverTarget = 0;
     int agyScroll = 0;
     int cdxScroll = 0;
+    int mmxScroll = 0;
     int dshScroll = 0;
     int mimoScroll = 0;
     int agySelectedDay = -1;
     int cdxSelectedDay = -1;
+    int mmxSelectedDay = -1;
     int dshSelectedDay = -1;
     int mimoSelectedDay = -1;
     bool visible = false;
@@ -99,11 +101,13 @@ struct Application {
     Settings settings;
     AgyState agy;
     CodexState cdx;
+    MiniMaxState mmx;
     DeepSeekState dsh;
     MiMoState mimo;
     LocalUsageTracker usageTracker;
     LocalPlatformStats agyStats;
     LocalPlatformStats cdxStats;
+    LocalPlatformStats mmxStats;
     DeepSeek30Data dsh30;
     MiMo30Data mimo30;
     bool dsh30Busy = false;
@@ -129,11 +133,13 @@ struct Application {
     int generation = 0;
     bool agyRefreshReq = false;
     bool cdxRefreshReq = false;
+    bool mmxRefreshReq = false;
     bool dshRefreshReq = false;
     bool mimoRefreshReq = false;
 
     std::thread agyThread;
     std::thread cdxThread;
+    std::thread mmxThread;
     std::thread dshThread;
     std::thread mimoThread;
     std::thread uiaThread;
@@ -157,6 +163,7 @@ struct Application {
     void collapseOtherFlyoutDetails(BarKind keep);
     void toggleAgyDetailFromFlyout();
     void toggleCdxDetailFromFlyout();
+    void toggleMmxDetailFromFlyout();
     void setAgyStatsMetricFromFlyout(const std::string &metric);
     void setCdxStatsMetricFromFlyout(const std::string &metric);
     void toggleDshDetailFromFlyout();
@@ -178,6 +185,7 @@ struct Application {
 
     void runAgyWorker();
     void runCodexWorker();
+    void runMiniMaxWorker();
     void runDeepSeekWorker();
     void runMiMoWorker();
     void runUiaWorker();

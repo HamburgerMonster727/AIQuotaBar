@@ -59,6 +59,13 @@ void QuotaHistory::observeCodex(const CodexState &c, int64_t now) {
     save(false);
 }
 
+void QuotaHistory::observeMiniMax(const MiniMaxState &m, int64_t now) {
+    if (!m.error.empty() || !m.updatedAt) return;
+    recordPoint("mmx_5h", m.accountKey, m.hour, 300, now);
+    recordPoint("mmx_7d", m.accountKey, m.week, 10080, now);
+    save(false);
+}
+
 const HistorySeries *QuotaHistory::find(const std::string &id) const {
     auto it = series_.find(id);
     return it == series_.end() ? nullptr : &it->second;
@@ -332,6 +339,27 @@ std::vector<ToastEvent> NotificationEngine::observeCodex(const CodexState &c, co
     return out;
 }
 
+std::vector<ToastEvent> NotificationEngine::observeMiniMax(const MiniMaxState &m, const Settings &s, int64_t now) {
+    std::vector<ToastEvent> out;
+    if (!s.mmxEnabled || !m.error.empty() || !m.updatedAt) return out;
+
+    if (!mmxAccount_.empty() && !m.accountKey.empty() && m.accountKey != mmxAccount_) {
+        resetPrefix("mmx_");
+    }
+    if (!m.accountKey.empty()) mmxAccount_ = m.accountKey;
+
+    bool en = s.notifyEnabled;
+    size_t prevSz = out.size();
+    checkWindow("mmx_5h", L"MiniMax", true, m.hour,
+                en && s.notifyMmxReset, en && s.notifyMmxLow5h, double(s.notifyMmxLow5hThreshold),
+                s.notifyOnlyIfUsed, now, out);
+    checkWindow("mmx_7d", L"MiniMax", false, m.week,
+                en && s.notifyMmxReset, en && s.notifyMmxLow7d, double(s.notifyMmxLow7dThreshold),
+                s.notifyOnlyIfUsed, now, out);
+    for (size_t i = prevSz; i < out.size(); ++i) out[i].icon = ToastIconKind::MiniMax;
+    return out;
+}
+
 static std::wstring formatThresholdRmb(double yuan) {
     wchar_t buf[32]{};
     swprintf_s(buf, L"¥%.2f", std::max(0.0, yuan));
@@ -460,6 +488,8 @@ static HICON createBrandedToastIcon(ToastIconKind kind, bool urgent) {
         drawDeepSeekGlyph(g, RectF(8.f, 8.f, 28.f, 28.f), true, false);
     } else if (kind == ToastIconKind::MiMo) {
         drawMiMoGlyph(g, RectF(2.f, 2.f, 40.f, 40.f), true, false);
+    } else if (kind == ToastIconKind::MiniMax) {
+        drawMiniMaxGlyph(g, RectF(2.f, 2.f, 40.f, 40.f), true, false);
     }
 
     // Bottom-right alert badge (!): amber for low balance, crimson for exhausted

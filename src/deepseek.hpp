@@ -81,4 +81,7 @@ struct BrowserTokenResult {
 };
 BrowserTokenResult acquireDefaultBrowserDeepSeekToken(HWND owner, std::atomic<bool> &stop);
 
+// Generic read-only Edge/Chrome Local Storage LevelDB scanner for a given origin (e.g. "https://platform.minimaxi.com")
+std::map<std::string, std::string> scanBrowserLocalStorage(const std::string &origin, std::atomic<bool> &stop);
+
 } // namespace aqb

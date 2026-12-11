@@ -2,6 +2,20 @@
 
 本项目版本更新记录（采用 `vMAJOR.MINOR` 版本号，每个正式版本均对应一个 Git Tag）。
 
+## [v1.3] - 2026-12-11
+
+### Added
+- **接入 MiniMax（稀宇科技）M Plan 额度监控**：
+  - 支持国内站（`minimaxi.com`）与国际站（`minimax.io`）双区域，通过官方 `M Plan` API Key 实时读取 `5h` 滚动窗口与 `7d` 周额度余量、套餐档位（Go / Explore / Build / Scale 等）及重置倒计时。
+  - API Key 加密托管于 Windows 凭据管理器，任务栏升级为「五合一」自由合并 / 独立拆分形态，支持 5 模块自定义排序（旧版 4 模块配置自动迁移将 MiniMax 插入 Codex 之后）。
+  - 支持 MiniMax 5h/7d 独立低额度预警、重置通知与 `LocalUsageTracker` 7/30 日额度消耗统计。
+- **内置自测扩展至 58 项**：新增 6 项单元测试覆盖 MiniMax `remains` JSON 解析、`M Plan` 字段解析、`LocalUsageTracker` 额度追踪、品牌低额度通知及旧版 `moduleOrder` 自动迁移。
+
+### Changed
+- 统一更新版本号为 `v1.3`（`core.hpp`、`app.rc`）。
+
+---
+
 ## [v1.2] - 2026-12-08
 
 ### Added

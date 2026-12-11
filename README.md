@@ -1,6 +1,6 @@
 # AI Quota Bar
 
-[![Version](https://img.shields.io/badge/version-v1.2-blue.svg)](https://github.com/HamburgerMonster727/AIQuotaBar/releases)
+[![Version](https://img.shields.io/badge/version-v1.3-blue.svg)](https://github.com/HamburgerMonster727/AIQuotaBar/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%2010%20x64-0078D6.svg)](#编译与运行)
 [![Language](https://img.shields.io/badge/C%2B%2B-17%20Win32%20Native-00599C.svg)](#技术架构与实现亮点)
 
@@ -8,6 +8,10 @@
 
 ![任务栏四合一与独立拆分展示](docs/images/taskbar-bar.png)
 
+> **v1.3 新增亮点**
+> - **接入 MiniMax（稀宇科技）M Plan 额度监控**：支持国内站（`minimaxi.com`）与国际站（`minimax.io`）双区域，实时展示 `5h` / `7d` 剩余额度、套餐档位与重置倒计时；API Key 加密托管于 Windows 凭据管理器。
+> - **五合一任务栏与统计扩展**：任务栏支持 AGY / Codex / MiniMax / DeepSeek / MiMo 五模块自由合并或独立拆分排序（旧版配置自动平滑迁移）；同步接入 MiniMax 独立低额度/重置通知与 7/30 日额度消耗统计，内置自测扩展至 58 项。
+>
 > **v1.2 新增亮点**
 > - **「外观」常驻吸顶实时预览 + 3 分组子标签**：顶部实时预览坞常驻固定，新增「模拟低额度预警」与「▶ 预览动画」；下方按「布局与排序（横向 `← / →` 卡片）」「样式与配色（7 样式胶囊对比）」「显示细节」清爽分组。
 > - **「通知」3 分组子标签重构**：拆分为「预警阈值」「重置与重置卡」「勿扰模式」，免滚动快速配置。

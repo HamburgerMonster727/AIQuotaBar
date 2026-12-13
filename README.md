@@ -4,9 +4,9 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%2010%20x64-0078D6.svg)](#编译与运行)
 [![Language](https://img.shields.io/badge/C%2B%2B-17%20Win32%20Native-00599C.svg)](#技术架构与实现亮点)
 
-**原生 Windows 11 任务栏 AI 额度与用量监控条（v1.2）** —— 采用纯 C++17 与 Win32 API 静态编译构建，单文件便携运行（约 2.15 MB，零外部运行时依赖），在任务栏一站式实时呈现 **Antigravity（Gemini / Claude）**、**OpenAI Codex**、**DeepSeek** 与 **小米 MiMo** 四大平台的额度余量、账户余额、重置倒计时与 7/30 日多模型消耗统计。
+**原生 Windows 11 任务栏 AI 额度与用量监控条（v1.3）** —— 采用纯 C++17 与 Win32 API 静态编译构建，单文件便携运行（约 2.2 MB，零外部运行时依赖），在任务栏一站式实时呈现 **Antigravity（Gemini / Claude）**、**OpenAI Codex**、**MiniMax（稀宇科技）**、**DeepSeek** 与 **小米 MiMo** 五大平台的额度余量、账户余额、重置倒计时与 7/30 日多模型消耗统计。
 
-![任务栏四合一与独立拆分展示](docs/images/taskbar-bar.png)
+![任务栏五合一与独立拆分展示](docs/images/taskbar-bar.png)
 
 > **v1.3 新增亮点**
 > - **接入 MiniMax（稀宇科技）M Plan 额度监控**：支持国内站（`minimaxi.com`）与国际站（`minimax.io`）双区域，实时展示 `5h` / `7d` 剩余额度、套餐档位与重置倒计时；API Key 加密托管于 Windows 凭据管理器。
@@ -38,9 +38,9 @@
 
 ### 1. 悬停毛玻璃详情卡（深色 / 浅色双主题自适应）
 
-鼠标悬停在任务栏组件上即弹出非抢占焦点的 Win11 Acrylic 悬浮卡片：顶部支持一键开关各平台与切换「合并 / 拆分」形态；卡片内置四大平台近 7 日柱状图，点击任意日期柱子即可查看当日分模型 Token 或消费明细，AGY 与 Codex 还支持一键切换 `Token` / `额度%` 统计口径。
+鼠标悬停在任务栏组件上即弹出非抢占焦点的 Win11 Acrylic 悬浮卡片：顶部支持一键开关各平台与切换「合并 / 拆分」形态；卡片内置五大平台近 7 日柱状图，点击任意日期柱子即可查看当日分模型 Token、额度消耗或消费明细，AGY 与 Codex 还支持一键切换 `Token` / `额度%` 统计口径。
 
-| 深色模式（含 MiMo 明细展开） | 浅色模式（四平台紧凑总览） |
+| 深色模式（含 MiMo 明细展开） | 浅色模式（五平台紧凑总览） |
 | :---: | :---: |
 | ![深色悬浮详情卡](docs/images/flyout-dark.png) | ![浅色悬浮详情卡](docs/images/flyout-light.png) |
 
@@ -50,29 +50,33 @@
 
 ![7种任务栏视觉样式](docs/images/styles-showcase.png)
 
-### 3. 原生毛玻璃设置中心（9 标签页）
+### 3. 原生毛玻璃设置中心（10 标签页）
 
-右键点击任务栏组件或系统托盘图标即可打开 9 标签页设置窗口（外观、常规、通知、数据统计、Antigravity、Codex、DeepSeek、MiMo、高级）：
+右键点击任务栏组件或系统托盘图标即可打开 10 标签页设置窗口（外观、常规、通知、数据统计、Antigravity、Codex、MiniMax、DeepSeek、MiMo、高级）：
 
-- **外观定制、模块排序与实时预览**
+- **外观定制、5 模块排序与实时预览**
 
 ![设置中心-外观](docs/images/settings-appearance.png)
 
-- **四平台 7 天 / 30 天数据统计中心**（含 v1.1 新增「总览」跨平台对比 + 单平台离线日志/账单下钻）
+- **五平台 7 天 / 30 天数据统计中心**（含「总览」跨平台对比 + 单平台离线日志/采样/账单下钻）
 
 | 全局总览（跨平台花费 / Token 对比） | 单平台详情（点击柱子下钻当日模型明细） |
 | :---: | :---: |
 | ![设置中心-数据统计总览](docs/images/settings-stats-overview.png) | ![设置中心-数据统计](docs/images/settings-stats.png) |
 
-- **四大平台独立配置页**（自动发现 CLI、一键获取浏览器登录态、Windows 凭据管理器加密托管与一键连通性测试）
+- **五大平台独立配置页**（自动发现 CLI、一键获取浏览器登录态、Windows 凭据管理器加密托管与一键连通性测试）
 
 | Antigravity (AGY) | OpenAI Codex (CDX) |
 | :---: | :---: |
 | ![Antigravity设置](docs/images/settings-agy.png) | ![Codex设置](docs/images/settings-codex.png) |
 
-| DeepSeek (DSH) | 小米 MiMo |
+| MiniMax (MMX) | DeepSeek (DSH) |
 | :---: | :---: |
-| ![DeepSeek设置](docs/images/settings-deepseek.png) | ![MiMo设置](docs/images/settings-mimo.png) |
+| ![MiniMax设置](docs/images/settings-minimax.png) | ![DeepSeek设置](docs/images/settings-deepseek.png) |
+
+| 小米 MiMo |
+| :---: |
+| ![MiMo设置](docs/images/settings-mimo.png) |
 
 - **精细化独立通知与自定义余额预警**
 
@@ -84,18 +88,19 @@
 
 ## 核心功能
 
-### 四大 AI 平台全维度实时监测
+### 五大 AI 平台全维度实时监测
 
 | 平台 | 任务栏与悬浮卡监控指标 | 特色与数据获取方式 |
 | :--- | :--- | :--- |
 | **Antigravity (AGY)** | Gemini `5h` / `7d` 剩余额度、Claude `5h` / `7d` 剩余额度、AI Credits、订阅徽标（Plus / Pro / Ultra / Free）、近 7/30 日 Token 与额度统计 | 自动发现官方 `agy` CLI（`usage --json` + `/credits`）；支持零弹窗 `--statusline-sink` 实时桥接；离线增量解析 `transcript.jsonl` 统计分模型 Token |
 | **OpenAI Codex (CDX)** | `5h` / `7d` 剩余额度、计划类型（Plus / Pro / Pro Lite / Team 等）、**重置卡（Reset Credits）**数量与最近过期时间、近 7/30 日 Token 与额度统计 | 自动定位 Codex 桌面端或全局 `codex.exe`，持久化 `app-server` JSON-RPC 通信；监听 `auth.json` 切号热重连；离线增量解析 `~/.codex/sessions` JSONL |
+| **MiniMax (MMX)** | `5h` / `7d` 剩余额度、套餐档位（Go / Explore / Build / Scale 等）、重置倒计时、近 7/30 日额度消耗柱状图 | 支持国内站（`minimaxi.com`）与国际站（`minimax.io`）双区域；`M Plan` API Key 加密托管于 Windows 凭据管理器，内置一键连通性测试 |
 | **DeepSeek (DSH)** | 钱包余额（CNY / USD）、今日（北京时间）消费、近 7/30 日每日成本柱状图、分模型缓存命中 / 未命中 / 输出 Token 与请求次数 | 原生 WinHTTP 直连官方接口；支持一键从本机 Edge / Chrome 只读提取 `userToken` 并加密托管于 Windows 凭据管理器 |
 | **小米 MiMo (MiMo)** | 总可用余额 / 现金余额 / 赠金余额、今日消费、近 7/30 日每日账单柱状图、分模型与插件缓存命中 / 未命中金额及请求次数 | 对接官方财务 OpenAPI（`api.xiaomimimo.com`）；API Key 加密托管于 Windows 凭据管理器，内置一键连通性测试 |
 
 ### Windows 11 任务栏深度融合
 
-- **四合一合并 / 独立拆分**：默认紧凑单条嵌入任务栏，也可一键拆分为 AGY / CDX / DSH / MiMo 四个独立可拖拽小组件，并内置「最少保留 1 个激活组件」防误关保护。
+- **五合一合并 / 独立拆分**：默认紧凑单条嵌入任务栏，也可一键拆分为 AGY / CDX / MMX / DSH / MiMo 五个独立可拖拽小组件，并内置「最少保留 1 个激活组件」防误关保护。
 - **UIA 智能避让系统图标**：通过 Windows UI Automation 实时探测任务栏开始按钮、固定应用图标与托盘区边界，自动求解无重叠空位，配合 240ms 三次缓出动画平滑滑移。
 - **多显示器与全屏智能感知**：支持全部显示器 / 仅主屏 / 指定显示器，按「显示器 + 组件类型」分别记忆坐标；自动识别全屏游戏/视频并隐藏（智能忽略 Snipaste、PixPin、微信/QQ 截图等悬浮壳层窗口）。
 - **高可靠生命周期恢复与托盘摘要**：监听 `TaskbarCreated`（Explorer 重启自动重建）、`WM_POWERBROADCAST`（休眠唤醒静默重建通知基线）、`WM_WTSSESSION_CHANGE`（锁屏解锁自动刷新）与 IP Helper 网络接口变更（切网/重连自动刷新）；鼠标悬停系统托盘图标可实时查看四平台额度与余额摘要。
@@ -177,7 +182,8 @@ flowchart LR
 │   ├── icon_codex_dark.png
 │   ├── icon_codex_light.png
 │   ├── icon_deepseek.png
-│   └── icon_mimo.png
+│   ├── icon_mimo.png
+│   └── icon_minimax.png
 ├── docs/images/                # 项目说明文档运行截图
 ├── scripts/
 │   └── build.ps1               # MSYS2 UCRT64 一键静态编译脚本
@@ -187,14 +193,15 @@ flowchart LR
 │   ├── providers.hpp / .cpp    # Antigravity (agy CLI / StatusLine) & Codex (JSON-RPC)
 │   ├── deepseek.hpp / .cpp     # DeepSeek WinHTTP、30日账单、WinCred 与只读 LevelDB 解析
 │   ├── mimo.hpp / .cpp         # 小米 MiMo 官方财务 OpenAPI、7/30日账单与 WinCred 托管
+│   ├── minimax.hpp / .cpp      # MiniMax M Plan 双区域 API、5h/7d 额度与 WinCred 托管
 │   ├── usage_stats.hpp / .cpp  # 本地 transcript/sessions 增量解析与周期低水位线统计
 │   ├── history_notify.hpp/.cpp # 历史采样持久化、独立窗口 + 余额预警引擎与 Win11 Toast
 │   ├── taskbar_uia.hpp / .cpp  # UI Automation 任务栏控件探测与无重叠回溯布局求解
 │   ├── drawing.hpp / .cpp      # DWM 毛玻璃、GDI+ 7 种任务栏样式与四平台交互悬浮卡
 │   ├── app.hpp / .cpp          # 任务栏嵌入层、悬浮卡控制器、托盘菜单与多线程协调
-│   ├── settings_window.hpp/.cpp# 9 标签页原生毛玻璃设置窗口与交互式数据统计页面
+│   ├── settings_window.hpp/.cpp# 10 标签页原生毛玻璃设置窗口与交互式数据统计页面
 │   ├── app.manifest            # PerMonitorV2 DPI 感知与 Common-Controls v6 清单
-│   ├── app.rc                  # 图标、v1.2 版本信息与内嵌品牌 PNG 资源定义
+│   ├── app.rc                  # 图标、v1.3 版本信息与内嵌品牌 PNG 资源定义
 │   └── vendor/
 │       ├── json.hpp            # nlohmann/json 单头文件 JSON 库
 │       └── LICENSE-json.txt

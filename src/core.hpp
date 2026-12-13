@@ -30,6 +30,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include "vendor/json.hpp"
@@ -40,8 +41,8 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 using namespace Gdiplus;
 
-constexpr wchar_t AppVersion[] = L"1.3";
-constexpr char AppVersionUtf8[] = "1.3";
+constexpr wchar_t AppVersion[] = L"1.4";
+constexpr char AppVersionUtf8[] = "1.4";
 constexpr wchar_t AppName[] = L"AI Quota Bar";
 constexpr wchar_t AppUserModelId[] = L"AIQuotaBar.Native.Win11";
 
@@ -63,6 +64,101 @@ constexpr UINT CmdTrayToggleHide = 40003;
 constexpr UINT CmdTrayExit = 40004;
 
 enum class BarKind { Merged, Agy, Codex, MiniMax, DeepSeek, MiMo };
+
+enum class Platform : uint8_t {
+    Antigravity = 0,
+    Codex       = 1,
+    MiniMax     = 2,
+    DeepSeek    = 3,
+    MiMo        = 4,
+    Count       = 5
+};
+
+enum class StatsScope : uint8_t {
+    Overview    = 0,
+    Antigravity = 1,
+    Codex       = 2,
+    MiniMax     = 3,
+    DeepSeek    = 4,
+    MiMo        = 5
+};
+
+enum class SettingsPage : int {
+    Appearance    = 0,
+    General       = 1,
+    Notifications = 2,
+    Stats         = 3,
+    Antigravity   = 4,
+    Codex         = 5,
+    MiniMax       = 6,
+    DeepSeek      = 7,
+    MiMo          = 8,
+    Advanced      = 9
+};
+
+constexpr const char *platformId(Platform p) {
+    switch (p) {
+    case Platform::Antigravity: return "agy";
+    case Platform::Codex:       return "cdx";
+    case Platform::MiniMax:     return "mmx";
+    case Platform::DeepSeek:    return "dsh";
+    case Platform::MiMo:        return "mimo";
+    default:                    return "";
+    }
+}
+
+inline std::optional<Platform> parsePlatformId(std::string_view id) {
+    if (id == "agy") return Platform::Antigravity;
+    if (id == "cdx") return Platform::Codex;
+    if (id == "mmx") return Platform::MiniMax;
+    if (id == "dsh") return Platform::DeepSeek;
+    if (id == "mimo") return Platform::MiMo;
+    return std::nullopt;
+}
+
+constexpr BarKind platformToBarKind(Platform p) {
+    switch (p) {
+    case Platform::Antigravity: return BarKind::Agy;
+    case Platform::Codex:       return BarKind::Codex;
+    case Platform::MiniMax:     return BarKind::MiniMax;
+    case Platform::DeepSeek:    return BarKind::DeepSeek;
+    case Platform::MiMo:        return BarKind::MiMo;
+    default:                    return BarKind::Merged;
+    }
+}
+
+constexpr SettingsPage platformToSettingsPage(Platform p) {
+    switch (p) {
+    case Platform::Antigravity: return SettingsPage::Antigravity;
+    case Platform::Codex:       return SettingsPage::Codex;
+    case Platform::MiniMax:     return SettingsPage::MiniMax;
+    case Platform::DeepSeek:    return SettingsPage::DeepSeek;
+    case Platform::MiMo:        return SettingsPage::MiMo;
+    default:                    return SettingsPage::Appearance;
+    }
+}
+
+constexpr std::optional<Platform> statsScopeToPlatform(StatsScope s) {
+    switch (s) {
+    case StatsScope::Antigravity: return Platform::Antigravity;
+    case StatsScope::Codex:       return Platform::Codex;
+    case StatsScope::MiniMax:     return Platform::MiniMax;
+    case StatsScope::DeepSeek:    return Platform::DeepSeek;
+    case StatsScope::MiMo:        return Platform::MiMo;
+    default:                      return std::nullopt;
+    }
+}
+
+constexpr StatsScope platformToStatsScope(Platform p) {
+    switch (p) {
+    case Platform::Antigravity: return StatsScope::Antigravity;
+    case Platform::Codex:       return StatsScope::Codex;
+    case Platform::MiniMax:     return StatsScope::MiniMax;
+    case Platform::DeepSeek:    return StatsScope::DeepSeek;
+    case Platform::MiMo:        return StatsScope::MiMo;
+    default:                    return StatsScope::Overview;
+    }
+}
 
 struct StylePref {
     bool remaining = true;
@@ -381,5 +477,42 @@ struct SlotAnim {
     double progress(int64_t start, int64_t now) const;
     bool running(int64_t now) const;
 };
+
+// Shared HTTP client (P1): process-wide session keep-alive, redirect-disabled by default,
+// strict size cap, Retry-After parsing, and cooperative cancellation.
+struct HttpOptions {
+    int resolveTimeoutMs = 4000;
+    int connectTimeoutMs = 4000;
+    int sendTimeoutMs = 5000;
+    int receiveTimeoutMs = 6000;
+    size_t maxBodyBytes = 2 * 1024 * 1024;
+    bool allowRedirects = false;
+};
+
+struct HttpResult {
+    int status = 0;          // HTTP status code; 0 on network/cancel/truncation error
+    std::string body;
+    int retryAfterSec = 0;   // Parsed Retry-After seconds when status is 429/503
+    bool cancelled = false;
+    bool truncated = false;
+    std::string error;       // Non-empty on network/cancel/truncation failure
+};
+
+HttpResult httpGet(const std::wstring &host, const std::wstring &path,
+                   const std::wstring &headers, const std::atomic<bool> *stop = nullptr,
+                   const HttpOptions &opts = {});
+
+// Unified Windows Credential Manager store (UTF-8, checked writes, SecureZeroMemory on reads)
+std::string credReadUtf8(const wchar_t *target, bool allowLegacyUtf16Fallback = false);
+bool credWriteUtf8(const wchar_t *target, const wchar_t *userName, const std::string &secret);
+bool credDelete(const wchar_t *target);
+
+// Atomic file persistence with unique temp filename and FlushFileBuffers
+bool atomicWriteUtf8File(const fs::path &dst, const std::string &content);
+
+// Shared quota cycle reset detector (guards against small resetsAt jitter / drift)
+bool isQuotaCycleReset(int64_t prevResetsAt, int64_t newResetsAt,
+                       double prevRemaining, double newRemaining,
+                       int windowMinutes = 300);
 
 } // namespace aqb

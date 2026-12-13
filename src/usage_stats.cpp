@@ -367,6 +367,7 @@ static WindowWatermark watermarkFromJson(const json &obj, const char *key) {
 
 void LocalUsageTracker::load(const fs::path &overrideFile) {
     int loadedVersion = 0;
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lk(mu);
         fs::path file = overrideFile.empty() ? (dataDirectory() / L"daily-usage.json") : overrideFile;
@@ -393,6 +394,7 @@ void LocalUsageTracker::load(const fs::path &overrideFile) {
                             dailyQuota[it.key()] = r;
                         }
                         while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
+                        changed = true;
                     }
                     if (j.contains("watermarks") && j["watermarks"].is_object()) {
                         const auto &wm = j["watermarks"];
@@ -407,17 +409,24 @@ void LocalUsageTracker::load(const fs::path &overrideFile) {
                         lastMmxAccount = wm.value("mmxAccount", std::string());
                         wmMmx7d = watermarkFromJson(wm, "mmx7d");
                         wmMmx5h = watermarkFromJson(wm, "mmx5h");
+                        changed = true;
                     }
                 }
             } catch (...) {}
         }
+        if (overrideFile.empty()) {
+            // Upgrade v1 (which had jitter-inflated sums) by resetting before jitter-free v2 backfill
+            if (loadedVersion == 1) {
+                dailyQuota.clear();
+                changed = true;
+            }
+        }
+        if (changed) {
+            refreshSnapshotLocked();
+            pendingFlush_.store(true, std::memory_order_relaxed);
+        }
     }
     if (overrideFile.empty()) {
-        // Upgrade v1 (which had jitter-inflated sums) by resetting before jitter-free v2 backfill
-        if (loadedVersion == 1) {
-            std::lock_guard<std::mutex> lk(mu);
-            dailyQuota.clear();
-        }
         backfillFromQuotaHistory({}, true);
     }
 }
@@ -430,14 +439,21 @@ void LocalUsageTracker::backfillFromQuotaHistory(const fs::path &overrideHistory
     try { in >> j; } catch (...) { return; }
     if (!j.is_object() || !j.contains("series") || !j["series"].is_object()) return;
 
-    auto extractSeriesDrops = [&](const char *key) -> std::map<std::string, double> {
+    auto extractSeriesDrops = [&](const char *key, int windowMinutes) -> std::map<std::string, double> {
         std::map<std::string, double> byDate;
         const auto &ser = j["series"];
         if (!ser.contains(key) || !ser[key].is_object()) return byDate;
         const auto &sObj = ser[key];
+        int winMins = windowMinutes;
+        if (sObj.contains("windowMins") && sObj["windowMins"].is_number_integer()) {
+            int w = int(sObj["windowMins"].get<int64_t>());
+            if (w > 0) winMins = w;
+        }
         if (!sObj.contains("points") || !sObj["points"].is_array()) return byDate;
+        int64_t seriesResetsAt = sObj.value("resetsAt", int64_t(0));
         bool hasPrev = false;
         double minRem = 100.0; // Low-water mark within current cycle to filter +/-0.5% server jitter!
+        int64_t prevTs = 0;
         for (const auto &pt : sObj["points"]) {
             if (!pt.is_array() || pt.size() < 2) continue;
             if (!pt[0].is_number() || !pt[1].is_number()) continue;
@@ -445,28 +461,37 @@ void LocalUsageTracker::backfillFromQuotaHistory(const fs::path &overrideHistory
             double rem = std::clamp(pt[1].get<double>(), 0.0, 100.0);
             if (!hasPrev) {
                 minRem = rem;
+                prevTs = ts;
                 hasPrev = true;
                 continue;
             }
-            // Genuine cycle reset (jumped back near 100% or up by >12%)
-            if ((rem >= 98.5 && minRem < 90.0) || (rem > minRem + 12.0)) {
+            // Unified cycle-reset detection (never triggered by small resetsAt jitter/drift).
+            // Legacy points have no per-point resetsAt, so the series-level anchor is used
+            // (safe no-op for same-cycle samples, real rollover still detected).
+            int64_t estResetsAt = seriesResetsAt > 0 ? seriesResetsAt + (ts - prevTs) : 0;
+            bool cycleReset = isQuotaCycleReset(seriesResetsAt, estResetsAt, minRem, rem, winMins);
+            if (cycleReset) {
                 minRem = rem;
+                prevTs = ts;
                 continue;
             }
             if (rem < minRem - 0.01) {
                 byDate[localDateKey(ts)] += (minRem - rem);
                 minRem = rem;
             }
+            prevTs = ts;
         }
         return byDate;
     };
 
-    auto g7 = extractSeriesDrops("gemini_7d");
-    auto g5 = extractSeriesDrops("gemini_5h");
-    auto c7 = extractSeriesDrops("claude_7d");
-    auto c5 = extractSeriesDrops("claude_5h");
-    auto x7 = extractSeriesDrops("codex_7d");
-    auto x5 = extractSeriesDrops("codex_5h");
+    auto g7 = extractSeriesDrops("gemini_7d", 10080);
+    auto g5 = extractSeriesDrops("gemini_5h", 300);
+    auto c7 = extractSeriesDrops("claude_7d", 10080);
+    auto c5 = extractSeriesDrops("claude_5h", 300);
+    auto x7 = extractSeriesDrops("codex_7d", 10080);
+    auto x5 = extractSeriesDrops("codex_5h", 300);
+    auto m7 = extractSeriesDrops("mmx_7d", 10080);
+    auto m5 = extractSeriesDrops("mmx_5h", 300);
 
     std::lock_guard<std::mutex> lk(mu);
     bool changed = false;
@@ -486,11 +511,19 @@ void LocalUsageTracker::backfillFromQuotaHistory(const fs::path &overrideHistory
     mergeMax(c5, &DailyQuotaRecord::agyCla5h);
     mergeMax(x7, &DailyQuotaRecord::cdx7d);
     mergeMax(x5, &DailyQuotaRecord::cdx5h);
+    mergeMax(m7, &DailyQuotaRecord::mmx7d); // MiniMax 7d backfill from quota-history.json
+    mergeMax(m5, &DailyQuotaRecord::mmx5h); // MiniMax 5h backfill from quota-history.json
     while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
-    if (changed && persist) save();
+    if (changed) {
+        refreshSnapshotLocked();
+        if (persist) {
+            pendingFlush_.store(true, std::memory_order_relaxed);
+            saveLocked({}, true); // explicit backfill persists immediately
+        }
+    }
 }
 
-void LocalUsageTracker::save(const fs::path &overrideFile) const {
+void LocalUsageTracker::refreshSnapshotLocked() const {
     json days = json::object();
     for (const auto &[k, r] : dailyQuota) {
         days[k] = {
@@ -518,20 +551,64 @@ void LocalUsageTracker::save(const fs::path &overrideFile) const {
         {"mmx5h", watermarkToJson(wmMmx5h)}
     };
     json root = {{"version", 2}, {"days", days}, {"watermarks", watermarks}};
-    fs::path dst = overrideFile.empty() ? (dataDirectory() / L"daily-usage.json") : overrideFile;
-    fs::path tmp = dst;
-    tmp += L".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return;
-    out << root.dump(2);
-    out.close();
-    MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+    std::string text = root.dump(); // compact JSON (atomicWriteUtf8File persists it verbatim)
+    // Caller holds mu; publish under saveMu_ (lock order is always mu -> saveMu_).
+    std::lock_guard<std::mutex> slk(saveMu_);
+    snapshotJson_ = std::move(text);
+    snapshotValid_ = true;
 }
 
-static bool accumulateWatermark(WindowWatermark &wm, const std::optional<WindowQuota> &cur, double &target) {
+void LocalUsageTracker::writeSnapshot(const fs::path &overrideFile, bool force) const {
+    std::lock_guard<std::mutex> lk(saveMu_);
+    if (!snapshotValid_) return;
+    int64_t now = utcNow();
+    if (!force && now - lastSaveAt_ < kSaveIntervalSec) return; // 30s write throttle
+    fs::path dst = overrideFile.empty() ? (dataDirectory() / L"daily-usage.json") : overrideFile;
+    if (atomicWriteUtf8File(dst, snapshotJson_)) {
+        lastSaveAt_ = now;
+        pendingFlush_.store(false, std::memory_order_relaxed);
+    }
+}
+
+void LocalUsageTracker::saveLocked(const fs::path &overrideFile, bool force) const {
+    refreshSnapshotLocked(); // caller holds mu
+    writeSnapshot(overrideFile, force);
+}
+
+void LocalUsageTracker::save(const fs::path &overrideFile, bool force) const {
+    // Fast path: a fresh snapshot already exists, so no mu is needed here.
+    // This keeps save() safe even when a caller already holds mu (no self-deadlock).
+    bool needRefresh = true;
+    {
+        std::lock_guard<std::mutex> slk(saveMu_);
+        needRefresh = !snapshotValid_;
+    }
+    if (needRefresh) {
+        std::lock_guard<std::mutex> lk(mu);
+        refreshSnapshotLocked();
+    }
+    writeSnapshot(overrideFile, force);
+}
+
+void LocalUsageTracker::maybeSaveLocked(bool persist) const {
+    if (!persist) return;
+    saveLocked({}, false); // throttled (30s); explicit save() / dtor flushes the rest
+}
+
+LocalUsageTracker::~LocalUsageTracker() {
+    try {
+        if (pendingFlush_.load(std::memory_order_relaxed)) save({}, true); // flush throttled writes
+    } catch (...) {
+    }
+}
+
+static bool accumulateWatermark(WindowWatermark &wm, const std::optional<WindowQuota> &cur,
+                                int windowMinutes, double &target) {
     if (!cur) return false;
     double val = std::clamp(cur->remaining, 0.0, 100.0);
     int64_t rst = cur->resetsAt;
+    int mins = windowMinutes > 0 ? windowMinutes
+                                 : (cur->windowMins > 0 ? cur->windowMins : 300);
     if (!wm.initialized) {
         wm.initialized = true;
         wm.minRemaining = val;
@@ -539,10 +616,8 @@ static bool accumulateWatermark(WindowWatermark &wm, const std::optional<WindowQ
         return false;
     }
 
-    // Detect genuine cycle reset (resetsAt jumped forward >5m, or remaining bounced back near 100% / +12%)
-    bool cycleReset = (rst > 0 && wm.resetsAt > 0 && rst > wm.resetsAt + 300) ||
-                      (val >= 98.5 && wm.minRemaining < 90.0) ||
-                      (val > wm.minRemaining + 12.0);
+    // Unified cycle-reset detection: small resetsAt jitter/drift must NOT start a new cycle.
+    bool cycleReset = isQuotaCycleReset(wm.resetsAt, rst, wm.minRemaining, val, mins);
     if (cycleReset) {
         wm.resetsAt = rst;
         wm.minRemaining = val;
@@ -573,12 +648,16 @@ void LocalUsageTracker::observeAgy(const AgyState &state, int64_t now, bool pers
 
     auto &rec = dailyQuota[localDateKey(now)];
     bool changed = false;
-    changed |= accumulateWatermark(wmGem7d, state.gemini7d, rec.agyGem7d);
-    changed |= accumulateWatermark(wmGem5h, state.gemini5h, rec.agyGem5h);
-    changed |= accumulateWatermark(wmCla7d, state.claude7d, rec.agyCla7d);
-    changed |= accumulateWatermark(wmCla5h, state.claude5h, rec.agyCla5h);
+    changed |= accumulateWatermark(wmGem7d, state.gemini7d, 10080, rec.agyGem7d);
+    changed |= accumulateWatermark(wmGem5h, state.gemini5h, 300, rec.agyGem5h);
+    changed |= accumulateWatermark(wmCla7d, state.claude7d, 10080, rec.agyCla7d);
+    changed |= accumulateWatermark(wmCla5h, state.claude5h, 300, rec.agyCla5h);
     while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
-    if (changed && persist) save();
+    if (changed) {
+        refreshSnapshotLocked();
+        if (persist) pendingFlush_.store(true, std::memory_order_relaxed);
+        maybeSaveLocked(persist); // 30s throttled write; explicit save()/dtor flushes
+    }
 }
 
 void LocalUsageTracker::observeCodex(const CodexState &state, int64_t now, bool persist) {
@@ -591,10 +670,14 @@ void LocalUsageTracker::observeCodex(const CodexState &state, int64_t now, bool 
 
     auto &rec = dailyQuota[localDateKey(now)];
     bool changed = false;
-    changed |= accumulateWatermark(wmCdx7d, state.week, rec.cdx7d);
-    changed |= accumulateWatermark(wmCdx5h, state.hour, rec.cdx5h);
+    changed |= accumulateWatermark(wmCdx7d, state.week, 10080, rec.cdx7d);
+    changed |= accumulateWatermark(wmCdx5h, state.hour, 300, rec.cdx5h);
     while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
-    if (changed && persist) save();
+    if (changed) {
+        refreshSnapshotLocked();
+        if (persist) pendingFlush_.store(true, std::memory_order_relaxed);
+        maybeSaveLocked(persist); // 30s throttled write; explicit save()/dtor flushes
+    }
 }
 
 void LocalUsageTracker::observeMiniMax(const MiniMaxState &state, int64_t now, bool persist) {
@@ -607,10 +690,14 @@ void LocalUsageTracker::observeMiniMax(const MiniMaxState &state, int64_t now, b
 
     auto &rec = dailyQuota[localDateKey(now)];
     bool changed = false;
-    changed |= accumulateWatermark(wmMmx7d, state.week, rec.mmx7d);
-    changed |= accumulateWatermark(wmMmx5h, state.hour, rec.mmx5h);
+    changed |= accumulateWatermark(wmMmx7d, state.week, 10080, rec.mmx7d);
+    changed |= accumulateWatermark(wmMmx5h, state.hour, 300, rec.mmx5h);
     while (dailyQuota.size() > 35) dailyQuota.erase(dailyQuota.begin());
-    if (changed && persist) save();
+    if (changed) {
+        refreshSnapshotLocked();
+        if (persist) pendingFlush_.store(true, std::memory_order_relaxed);
+        maybeSaveLocked(persist); // 30s throttled write; explicit save()/dtor flushes
+    }
 }
 
 LocalPlatformStats LocalUsageTracker::buildMiniMaxStats(int64_t now) {
@@ -684,20 +771,27 @@ LocalPlatformStats LocalUsageTracker::scanAgy(int64_t now, const fs::path &overr
     std::map<std::string, size_t> idxByDate;
     for (size_t i = 0; i < 30; ++i) idxByDate[out.days30[i].date] = i;
 
-    std::lock_guard<std::mutex> lk(mu);
-    // Merge persistent quota deltas first
-    for (size_t i = 0; i < 30; ++i) {
-        if (auto it = dailyQuota.find(out.days30[i].date); it != dailyQuota.end()) {
-            out.days30[i].quota7dA = it->second.agyGem7d;
-            out.days30[i].quota7dB = it->second.agyCla7d;
-            out.days30[i].quota5hA = it->second.agyGem5h;
-            out.days30[i].quota5hB = it->second.agyCla5h;
+    // ---- Short lock #1: copy the cache metadata we need to decide what to re-parse ----
+    std::map<std::wstring, std::pair<int64_t, uintmax_t>> knownMeta;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        // Merge persistent quota deltas first
+        for (size_t i = 0; i < 30; ++i) {
+            if (auto it = dailyQuota.find(out.days30[i].date); it != dailyQuota.end()) {
+                out.days30[i].quota7dA = it->second.agyGem7d;
+                out.days30[i].quota7dB = it->second.agyCla7d;
+                out.days30[i].quota5hA = it->second.agyGem5h;
+                out.days30[i].quota5hB = it->second.agyCla5h;
+            }
         }
+        for (const auto &[key, ce] : agyFileCache) knownMeta[key] = {ce.mtime, ce.size};
     }
 
+    // ---- Unlocked: full directory traversal + file reads + JSONL parsing ----
+    std::set<std::wstring> seenFiles;
+    std::map<std::wstring, FileCacheEntry> parsed; // only files that actually changed
     std::error_code ec;
     if (!root.empty() && fs::exists(root, ec)) {
-        std::set<std::wstring> seenFiles;
         auto cutoffTime = fs::file_time_type::clock::now() - std::chrono::hours(24 * 32);
         for (const auto &ent : fs::directory_iterator(root, fs::directory_options::skip_permission_denied, ec)) {
             if (ec || !ent.is_directory(ec)) continue;
@@ -714,47 +808,61 @@ LocalPlatformStats LocalUsageTracker::scanAgy(int64_t now, const fs::path &overr
             seenFiles.insert(key);
             int64_t mt = fileMtimeTicks(logFile);
             uintmax_t sz = fs::file_size(logFile, ec);
-            auto &ce = agyFileCache[key];
-            if (ce.mtime != mt || ce.size != sz) {
-                std::ifstream fin(logFile, std::ios::binary);
-                if (fin) {
-                    parseAgyTranscriptStream(fin, ce.byDate);
-                    ce.mtime = mt;
-                    ce.size = sz;
-                }
-            }
+            auto known = knownMeta.find(key);
+            if (known != knownMeta.end() && known->second.first == mt && known->second.second == sz)
+                continue; // unchanged -> reuse cached parse result
+            std::ifstream fin(logFile, std::ios::binary);
+            if (!fin) continue;
+            FileCacheEntry ce;
+            parseAgyTranscriptStream(fin, ce.byDate);
+            ce.mtime = mt;
+            ce.size = sz;
+            parsed.emplace(key, std::move(ce));
         }
-        for (auto it = agyFileCache.begin(); it != agyFileCache.end(); ) {
+    }
+
+    // ---- Short lock #2: merge parsed results into the cache, drop stale entries ----
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto &[key, ce] : parsed) agyFileCache[key] = std::move(ce);
+        for (auto it = agyFileCache.begin(); it != agyFileCache.end();) {
             if (!seenFiles.count(it->first)) it = agyFileCache.erase(it);
             else ++it;
         }
-
-        std::array<std::map<std::string, TokenModelUsage>, 30> perDayModels;
-        std::map<std::string, TokenModelUsage> agg7, agg30;
-        for (const auto &[_, ce] : agyFileCache) {
-            for (const auto &[dk, dm] : ce.byDate) {
-                auto dit = idxByDate.find(dk);
-                if (dit == idxByDate.end()) continue;
-                size_t idx = dit->second;
-                for (const auto &[__, m] : dm.byModel) {
-                    mergeIntoModelMap(perDayModels[idx], m);
-                    mergeIntoModelMap(agg30, m);
-                    if (idx >= 23) mergeIntoModelMap(agg7, m);
-                }
-            }
-        }
-        for (size_t i = 0; i < 30; ++i) {
-            out.days30[i].models = sortModelsDesc(perDayModels[i]);
-            for (const auto &m : out.days30[i].models) {
-                out.days30[i].totalTokens += m.total;
-                if (m.isClaudeGroup) out.days30[i].groupBTokens += m.total;
-                else out.days30[i].groupATokens += m.total;
-                out.days30[i].count += m.count;
-            }
-        }
-        out.models7 = sortModelsDesc(agg7);
-        out.models30 = sortModelsDesc(agg30);
     }
+
+    // ---- Unlocked: aggregate from a consistent local snapshot of the cache ----
+    std::map<std::wstring, FileCacheEntry> cacheSnapshot;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        cacheSnapshot = agyFileCache;
+    }
+
+    std::array<std::map<std::string, TokenModelUsage>, 30> perDayModels;
+    std::map<std::string, TokenModelUsage> agg7, agg30;
+    for (const auto &[_, ce] : cacheSnapshot) {
+        for (const auto &[dk, dm] : ce.byDate) {
+            auto dit = idxByDate.find(dk);
+            if (dit == idxByDate.end()) continue;
+            size_t idx = dit->second;
+            for (const auto &[__, m] : dm.byModel) {
+                mergeIntoModelMap(perDayModels[idx], m);
+                mergeIntoModelMap(agg30, m);
+                if (idx >= 23) mergeIntoModelMap(agg7, m);
+            }
+        }
+    }
+    for (size_t i = 0; i < 30; ++i) {
+        out.days30[i].models = sortModelsDesc(perDayModels[i]);
+        for (const auto &m : out.days30[i].models) {
+            out.days30[i].totalTokens += m.total;
+            if (m.isClaudeGroup) out.days30[i].groupBTokens += m.total;
+            else out.days30[i].groupATokens += m.total;
+            out.days30[i].count += m.count;
+        }
+    }
+    out.models7 = sortModelsDesc(agg7);
+    out.models30 = sortModelsDesc(agg30);
     return out;
 }
 
@@ -767,17 +875,24 @@ LocalPlatformStats LocalUsageTracker::scanCodex(int64_t now, const fs::path &ove
     std::map<std::string, size_t> idxByDate;
     for (size_t i = 0; i < 30; ++i) idxByDate[out.days30[i].date] = i;
 
-    std::lock_guard<std::mutex> lk(mu);
-    for (size_t i = 0; i < 30; ++i) {
-        if (auto it = dailyQuota.find(out.days30[i].date); it != dailyQuota.end()) {
-            out.days30[i].quota7dA = it->second.cdx7d;
-            out.days30[i].quota5hA = it->second.cdx5h;
+    // ---- Short lock #1: copy the cache metadata we need to decide what to re-parse ----
+    std::map<std::wstring, std::pair<int64_t, uintmax_t>> knownMeta;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        for (size_t i = 0; i < 30; ++i) {
+            if (auto it = dailyQuota.find(out.days30[i].date); it != dailyQuota.end()) {
+                out.days30[i].quota7dA = it->second.cdx7d;
+                out.days30[i].quota5hA = it->second.cdx5h;
+            }
         }
+        for (const auto &[key, ce] : cdxFileCache) knownMeta[key] = {ce.mtime, ce.size};
     }
 
+    // ---- Unlocked: full recursive traversal + file reads + JSONL parsing ----
+    std::set<std::wstring> seenFiles;
+    std::map<std::wstring, FileCacheEntry> parsed; // only files that actually changed
     std::error_code ec;
     if (!root.empty() && fs::exists(root, ec)) {
-        std::set<std::wstring> seenFiles;
         auto cutoffTime = fs::file_time_type::clock::now() - std::chrono::hours(24 * 32);
         for (const auto &ent : fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec)) {
             if (ec || !ent.is_regular_file(ec)) continue;
@@ -789,60 +904,74 @@ LocalPlatformStats LocalUsageTracker::scanCodex(int64_t now, const fs::path &ove
             seenFiles.insert(key);
             int64_t mt = fileMtimeTicks(ent.path());
             uintmax_t sz = fs::file_size(ent.path(), ec);
-            auto &ce = cdxFileCache[key];
-            if (ce.mtime != mt || ce.size != sz) {
-                std::ifstream fin(ent.path(), std::ios::binary);
-                if (fin) {
-                    parseCodexSessionStream(fin, ce.byDate, &ce.rateSamples);
-                    ce.mtime = mt;
-                    ce.size = sz;
-                }
-            }
+            auto known = knownMeta.find(key);
+            if (known != knownMeta.end() && known->second.first == mt && known->second.second == sz)
+                continue; // unchanged -> reuse cached parse result
+            std::ifstream fin(ent.path(), std::ios::binary);
+            if (!fin) continue;
+            FileCacheEntry ce;
+            parseCodexSessionStream(fin, ce.byDate, &ce.rateSamples);
+            ce.mtime = mt;
+            ce.size = sz;
+            parsed.emplace(key, std::move(ce));
         }
-        for (auto it = cdxFileCache.begin(); it != cdxFileCache.end(); ) {
+    }
+
+    // ---- Short lock #2: merge parsed results into the cache, drop stale entries ----
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto &[key, ce] : parsed) cdxFileCache[key] = std::move(ce);
+        for (auto it = cdxFileCache.begin(); it != cdxFileCache.end();) {
             if (!seenFiles.count(it->first)) it = cdxFileCache.erase(it);
             else ++it;
         }
-
-        std::array<std::map<std::string, TokenModelUsage>, 30> perDayModels;
-        std::map<std::string, TokenModelUsage> agg7, agg30;
-        std::vector<RateLimitSample> allRateSamples;
-        for (const auto &[_, ce] : cdxFileCache) {
-            for (const auto &rs : ce.rateSamples) allRateSamples.push_back(rs);
-            for (const auto &[dk, dm] : ce.byDate) {
-                auto dit = idxByDate.find(dk);
-                if (dit == idxByDate.end()) continue;
-                size_t idx = dit->second;
-                for (const auto &[__, m] : dm.byModel) {
-                    mergeIntoModelMap(perDayModels[idx], m);
-                    mergeIntoModelMap(agg30, m);
-                    if (idx >= 23) mergeIntoModelMap(agg7, m);
-                }
-            }
-        }
-
-        // Merge official Codex JSONL rate_limits timeline (gives real 7d & 30d quota history immediately!)
-        std::map<std::string, double> rl7d, rl5h;
-        computeCodexQuotaByDate(std::move(allRateSamples), rl7d, rl5h);
-        for (size_t i = 0; i < 30; ++i) {
-            const auto &dk = out.days30[i].date;
-            if (auto it = rl7d.find(dk); it != rl7d.end())
-                out.days30[i].quota7dA = std::max(out.days30[i].quota7dA, it->second);
-            if (auto it = rl5h.find(dk); it != rl5h.end())
-                out.days30[i].quota5hA = std::max(out.days30[i].quota5hA, it->second);
-        }
-
-        for (size_t i = 0; i < 30; ++i) {
-            out.days30[i].models = sortModelsDesc(perDayModels[i]);
-            for (const auto &m : out.days30[i].models) {
-                out.days30[i].totalTokens += m.total;
-                out.days30[i].groupATokens += m.total;
-                out.days30[i].count += m.count;
-            }
-        }
-        out.models7 = sortModelsDesc(agg7);
-        out.models30 = sortModelsDesc(agg30);
     }
+
+    // ---- Unlocked: aggregate from a consistent local snapshot of the cache ----
+    std::map<std::wstring, FileCacheEntry> cacheSnapshot;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        cacheSnapshot = cdxFileCache;
+    }
+
+    std::array<std::map<std::string, TokenModelUsage>, 30> perDayModels;
+    std::map<std::string, TokenModelUsage> agg7, agg30;
+    std::vector<RateLimitSample> allRateSamples;
+    for (const auto &[_, ce] : cacheSnapshot) {
+        for (const auto &rs : ce.rateSamples) allRateSamples.push_back(rs);
+        for (const auto &[dk, dm] : ce.byDate) {
+            auto dit = idxByDate.find(dk);
+            if (dit == idxByDate.end()) continue;
+            size_t idx = dit->second;
+            for (const auto &[__, m] : dm.byModel) {
+                mergeIntoModelMap(perDayModels[idx], m);
+                mergeIntoModelMap(agg30, m);
+                if (idx >= 23) mergeIntoModelMap(agg7, m);
+            }
+        }
+    }
+
+    // Merge official Codex JSONL rate_limits timeline (gives real 7d & 30d quota history immediately!)
+    std::map<std::string, double> rl7d, rl5h;
+    computeCodexQuotaByDate(std::move(allRateSamples), rl7d, rl5h);
+    for (size_t i = 0; i < 30; ++i) {
+        const auto &dk = out.days30[i].date;
+        if (auto it = rl7d.find(dk); it != rl7d.end())
+            out.days30[i].quota7dA = std::max(out.days30[i].quota7dA, it->second);
+        if (auto it = rl5h.find(dk); it != rl5h.end())
+            out.days30[i].quota5hA = std::max(out.days30[i].quota5hA, it->second);
+    }
+
+    for (size_t i = 0; i < 30; ++i) {
+        out.days30[i].models = sortModelsDesc(perDayModels[i]);
+        for (const auto &m : out.days30[i].models) {
+            out.days30[i].totalTokens += m.total;
+            out.days30[i].groupATokens += m.total;
+            out.days30[i].count += m.count;
+        }
+    }
+    out.models7 = sortModelsDesc(agg7);
+    out.models30 = sortModelsDesc(agg30);
     return out;
 }
 

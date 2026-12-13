@@ -1,4 +1,6 @@
 #include "core.hpp"
+#include <winhttp.h>
+#include <wincred.h>
 #include <ctime>
 
 namespace aqb {
@@ -712,6 +714,264 @@ bool SlotAnim::running(int64_t now) const {
     auto active = [&](int64_t s) { return s >= 0 && now - s < 650; };
     return motionEnabled() && (active(agy5hStart) || active(agy7dStart) || active(cdx5hStart) || active(cdx7dStart) ||
                                active(mmx5hStart) || active(mmx7dStart));
+}
+
+namespace {
+
+struct WinHttpHandleGuard {
+    HINTERNET h = nullptr;
+    explicit WinHttpHandleGuard(HINTERNET v = nullptr) : h(v) {}
+    ~WinHttpHandleGuard() { if (h) WinHttpCloseHandle(h); }
+    WinHttpHandleGuard(const WinHttpHandleGuard &) = delete;
+    WinHttpHandleGuard &operator=(const WinHttpHandleGuard &) = delete;
+    operator HINTERNET() const { return h; }
+};
+
+struct SharedWinHttpSession {
+    HINTERNET h = nullptr;
+    std::mutex mu;
+    ~SharedWinHttpSession() {
+        if (h) { WinHttpCloseHandle(h); h = nullptr; }
+    }
+    HINTERNET get() {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!h) {
+            std::wstring ua = std::wstring(L"AIQuotaBar/") + AppVersion;
+            h = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        }
+        return h;
+    }
+};
+
+SharedWinHttpSession &sharedHttpSession() {
+    static SharedWinHttpSession inst;
+    return inst;
+}
+
+} // namespace
+
+HttpResult httpGet(const std::wstring &host, const std::wstring &path,
+                   const std::wstring &headers, const std::atomic<bool> *stop,
+                   const HttpOptions &opts) {
+    HttpResult res;
+    auto isStopped = [&]() { return stop && stop->load(); };
+    if (isStopped()) {
+        res.cancelled = true;
+        res.error = "Cancelled";
+        return res;
+    }
+    HINTERNET hSession = sharedHttpSession().get();
+    if (!hSession) {
+        res.error = "WinHttpOpen failed";
+        return res;
+    }
+
+    WinHttpHandleGuard hConnect(WinHttpConnect(hSession, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!hConnect) {
+        res.error = "WinHttpConnect failed";
+        return res;
+    }
+    WinHttpHandleGuard hRequest(WinHttpOpenRequest(
+        hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+    if (!hRequest) {
+        res.error = "WinHttpOpenRequest failed";
+        return res;
+    }
+
+    WinHttpSetTimeouts(hRequest, opts.resolveTimeoutMs, opts.connectTimeoutMs,
+                       opts.sendTimeoutMs, opts.receiveTimeoutMs);
+
+    if (!opts.allowRedirects) {
+        DWORD redirPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirPolicy, sizeof(redirPolicy));
+    }
+
+    if (!headers.empty()) {
+        WinHttpAddRequestHeaders(hRequest, headers.c_str(), DWORD(headers.size()),
+                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    }
+
+    if (isStopped()) {
+        res.cancelled = true;
+        res.error = "Cancelled";
+        return res;
+    }
+    if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(hRequest, nullptr)) {
+        if (isStopped()) {
+            res.cancelled = true;
+            res.error = "Cancelled";
+        } else {
+            res.error = "HTTP request failed (err=" + std::to_string(GetLastError()) + ")";
+        }
+        return res;
+    }
+
+    DWORD statusCode = 0;
+    DWORD statusSize = sizeof(statusCode);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    res.status = int(statusCode);
+
+    if (res.status == 429 || res.status == 503) {
+        wchar_t raBuf[64]{};
+        DWORD raSz = sizeof(raBuf);
+        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                raBuf, &raSz, WINHTTP_NO_HEADER_INDEX)) {
+            try {
+                int sec = std::stoi(utf8(raBuf));
+                if (sec > 0 && sec <= 3600) res.retryAfterSec = sec;
+            } catch (...) {}
+        }
+    }
+
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+        if (isStopped()) {
+            res.status = 0;
+            res.body.clear();
+            res.cancelled = true;
+            res.error = "Cancelled";
+            return res;
+        }
+        if (res.body.size() + avail > opts.maxBodyBytes) {
+            res.status = 0;
+            res.body.clear();
+            res.truncated = true;
+            res.error = "Response exceeded max size";
+            return res;
+        }
+        size_t pos = res.body.size();
+        res.body.resize(pos + avail);
+        DWORD got = 0;
+        if (!WinHttpReadData(hRequest, res.body.data() + pos, avail, &got)) {
+            res.status = 0;
+            res.body.clear();
+            res.error = "WinHttpReadData failed";
+            return res;
+        }
+        res.body.resize(pos + got);
+        if (got == 0) break;
+    }
+    return res;
+}
+
+std::string credReadUtf8(const wchar_t *target, bool allowLegacyUtf16Fallback) {
+    if (!target || !*target) return {};
+    PCREDENTIALW cred = nullptr;
+    if (!CredReadW(target, CRED_TYPE_GENERIC, 0, &cred) || !cred) return {};
+    std::string out;
+    if (cred->CredentialBlob && cred->CredentialBlobSize > 0) {
+        const auto *bytes = reinterpret_cast<const unsigned char *>(cred->CredentialBlob);
+        DWORD sz = cred->CredentialBlobSize;
+        bool treatAsUtf16 = false;
+        if (allowLegacyUtf16Fallback && sz >= 2 && (sz % 2) == 0) {
+            // Detect legacy UTF-16LE ASCII/BMP credentials (every odd byte is 0 for ASCII keys)
+            size_t zeroOdd = 0, pairs = sz / 2;
+            for (size_t i = 0; i < pairs; ++i) {
+                if (bytes[i * 2 + 1] == 0) ++zeroOdd;
+            }
+            if (zeroOdd * 2 >= pairs) treatAsUtf16 = true;
+        }
+        if (treatAsUtf16) {
+            std::wstring ws(reinterpret_cast<const wchar_t *>(cred->CredentialBlob), sz / sizeof(wchar_t));
+            while (!ws.empty() && ws.back() == L'\0') ws.pop_back();
+            out = utf8(ws);
+            if (!ws.empty()) SecureZeroMemory(ws.data(), ws.size() * sizeof(wchar_t));
+        } else {
+            out.assign(reinterpret_cast<const char *>(cred->CredentialBlob), sz);
+            while (!out.empty() && out.back() == '\0') out.pop_back();
+        }
+        SecureZeroMemory(cred->CredentialBlob, cred->CredentialBlobSize);
+    }
+    CredFree(cred);
+    return out;
+}
+
+bool credWriteUtf8(const wchar_t *target, const wchar_t *userName, const std::string &secret) {
+    if (!target || !*target) return false;
+    if (secret.empty()) return credDelete(target);
+    std::string buf = secret;
+    CREDENTIALW cred{};
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.TargetName = const_cast<LPWSTR>(target);
+    cred.UserName = const_cast<LPWSTR>(userName ? userName : L"default");
+    cred.CredentialBlobSize = DWORD(buf.size());
+    cred.CredentialBlob = reinterpret_cast<LPBYTE>(buf.data());
+    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    bool ok = CredWriteW(&cred, 0) == TRUE;
+    if (!buf.empty()) SecureZeroMemory(buf.data(), buf.size());
+    return ok;
+}
+
+bool credDelete(const wchar_t *target) {
+    if (!target || !*target) return false;
+    if (CredDeleteW(target, CRED_TYPE_GENERIC, 0)) return true;
+    return GetLastError() == ERROR_NOT_FOUND;
+}
+
+bool atomicWriteUtf8File(const fs::path &dst, const std::string &content) {
+    static std::atomic<uint64_t> seq{0};
+    std::error_code ec;
+    if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+    uint64_t id = ++seq;
+    DWORD pid = GetCurrentProcessId();
+    DWORD tid = GetCurrentThreadId();
+    fs::path tmp = dst;
+    tmp += L"." + std::to_wstring(pid) + L"." + std::to_wstring(tid) + L"." + std::to_wstring(id) + L".tmp";
+
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    bool ok = true;
+    const char *ptr = content.data();
+    size_t left = content.size();
+    while (left > 0) {
+        DWORD chunk = DWORD(std::min<size_t>(left, 1024 * 1024));
+        DWORD written = 0;
+        if (!WriteFile(h, ptr, chunk, &written, nullptr) || written == 0) {
+            ok = false;
+            break;
+        }
+        ptr += written;
+        left -= written;
+    }
+    if (ok) ok = (FlushFileBuffers(h) == TRUE);
+    CloseHandle(h);
+
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool isQuotaCycleReset(int64_t prevResetsAt, int64_t newResetsAt,
+                       double prevRemaining, double newRemaining,
+                       int windowMinutes) {
+    if (prevRemaining < 0.0 || newRemaining < 0.0) return false;
+    const int64_t minAdvance = std::max<int64_t>(300, int64_t(std::max(10, windowMinutes)) * 30);
+    if (prevResetsAt > 0 && newResetsAt > 0) {
+        // Real cycle rollover advances resetsAt by at least half a window (e.g. >=2.5h for 5h, >=3.5d for 7d)
+        // Small clock/API jitter or monotonic drift below minAdvance is treated as the same cycle.
+        if (newResetsAt - prevResetsAt >= minAdvance) return true;
+        // Same resetsAt window: only treat as reset if remaining jumped sharply from depleted to full
+        if (newResetsAt >= prevResetsAt && newRemaining >= 99.0 && prevRemaining < 85.0 &&
+            (newRemaining - prevRemaining) >= 15.0) {
+            return true;
+        }
+        return false;
+    }
+    // Missing resetsAt on either side: require strong jump back to near-full
+    return (newRemaining >= 98.5 && prevRemaining < 85.0 && (newRemaining - prevRemaining) >= 15.0);
 }
 
 } // namespace aqb

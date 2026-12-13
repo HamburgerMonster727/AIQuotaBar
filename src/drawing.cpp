@@ -826,7 +826,7 @@ static int localDetailAreaHeight(bool expanded, bool isTokens, const LocalPlatfo
 }
 
 FlyoutMetrics measureFlyout(BarKind focusedKind, const Settings &s,
-                            const AgyState &agy, const CodexState &cdx, const MiniMaxState &mmx,
+                            const AgyState &agy, const CodexState &cdx, const MiniMaxState & /*mmx*/,
                             const DeepSeekState &dsh, const MiMoState &mimo,
                             const LocalPlatformStats &agyStats, const LocalPlatformStats &cdxStats,
                             const LocalPlatformStats &mmxStats,

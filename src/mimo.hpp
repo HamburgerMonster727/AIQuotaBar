@@ -54,6 +54,9 @@ struct MiMo30Data {
     std::wstring error;
 };
 
+void parseMiMo30UsageDailyJson(MiMo30Data &out, const json &value, const std::string &todayDate = "");
+void parseMiMo30BillingDailyJson(MiMo30Data &out, const json &value);
+
 MiMoState readMiMo(const std::string &apiKey, std::atomic<bool> &stop, int64_t now = utcNow());
 MiMo30Data readMiMo30Days(const std::string &apiKey, std::atomic<bool> &stop, int64_t now = utcNow());
 std::wstring validateMiMoCredential(const std::string &apiKey, std::atomic<bool> &stop);

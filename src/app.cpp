@@ -793,10 +793,7 @@ void Application::stop() {
     if (mimoThread.joinable()) mimoThread.join();
     if (uiaThread.joinable()) uiaThread.join();
     history.save(true);
-    {
-        std::lock_guard<std::mutex> lk(usageTracker.mu);
-        usageTracker.save();
-    }
+    usageTracker.save(true);
     settingsWin.reset();
     flyout.reset();
     overlays.clear();
@@ -1490,20 +1487,31 @@ void Application::runCodexWorker() {
 }
 
 void Application::runMiniMaxWorker() {
+    int backoff = 0;
+    bool firstRun = true;
     while (!stopping) {
         Settings cfg;
         int gen = 0;
+        bool forced = false;
         {
             std::lock_guard<std::mutex> lk(mu);
-            cfg = settings; gen = generation; mmxRefreshReq = false;
+            cfg = settings; gen = generation; forced = mmxRefreshReq; mmxRefreshReq = false;
         }
         if (!cfg.mmxEnabled) {
+            backoff = 0;
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return stopping.load() || mmxRefreshReq || gen != generation; });
             continue;
         }
+        if (firstRun && !forced) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait_for(lk, std::chrono::milliseconds(800), [&] { return stopping.load() || mmxRefreshReq || gen != generation; });
+            if (stopping) break;
+        }
+        firstRun = false;
         std::string apiKey = minimaxApiKey();
         if (apiKey.empty()) {
+            backoff = 0;
             auto *heap = new MiniMaxState();
             heap->error = L"请在「MiniMax」设置页填入 M Plan API Key";
             if (!PostMessageW(controller, MsgMiniMaxUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
@@ -1512,36 +1520,52 @@ void Application::runMiniMaxWorker() {
             continue;
         }
         auto st = readMiniMax(apiKey, cfg.mmxRegion, stopping);
+        bool failed = !st.error.empty() && !st.hour && !st.week;
+        backoff = failed ? std::min(backoff + 1, 3) : 0;
         auto *heap = new MiniMaxState(std::move(st));
         if (!PostMessageW(controller, MsgMiniMaxUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
 
+        int waitSec = backoff > 0 ? std::min(300, std::max(15, cfg.mmxInterval) * (1 << backoff)) : cfg.mmxInterval;
         std::unique_lock<std::mutex> lk(mu);
-        cv.wait_for(lk, std::chrono::seconds(cfg.mmxInterval), [&] {
+        cv.wait_for(lk, std::chrono::seconds(waitSec), [&] {
             return stopping.load() || mmxRefreshReq || gen != generation;
         });
     }
 }
 
 void Application::runDeepSeekWorker() {
+    int backoff = 0;
+    bool firstRun = true;
     while (!stopping) {
         Settings cfg;
         int gen = 0;
+        bool forced = false;
         {
             std::lock_guard<std::mutex> lk(mu);
-            cfg = settings; gen = generation; dshRefreshReq = false;
+            cfg = settings; gen = generation; forced = dshRefreshReq; dshRefreshReq = false;
         }
         if (!cfg.dshEnabled) {
+            backoff = 0;
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return stopping.load() || dshRefreshReq || gen != generation; });
             continue;
         }
+        if (firstRun && !forced) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait_for(lk, std::chrono::milliseconds(1600), [&] { return stopping.load() || dshRefreshReq || gen != generation; });
+            if (stopping) break;
+        }
+        firstRun = false;
         bool shouldRun = !cfg.dshFollowHarness || harnessProcessRunning();
         if (shouldRun) {
             auto st = readDeepSeek(deepSeekCredential(), stopping);
+            bool failed = !st.available && !st.balanceError.empty();
+            backoff = failed ? std::min(backoff + 1, 3) : 0;
             auto *heap = new DeepSeekState(std::move(st));
             if (!PostMessageW(controller, MsgDeepSeekUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
         }
-        int waitSec = shouldRun ? cfg.dshInterval : 5;
+        int baseWait = shouldRun ? cfg.dshInterval : 5;
+        int waitSec = (shouldRun && backoff > 0) ? std::min(300, std::max(30, baseWait) * (1 << backoff)) : baseWait;
         std::unique_lock<std::mutex> lk(mu);
         cv.wait_for(lk, std::chrono::seconds(waitSec), [&] {
             return stopping.load() || dshRefreshReq || gen != generation;
@@ -1550,20 +1574,31 @@ void Application::runDeepSeekWorker() {
 }
 
 void Application::runMiMoWorker() {
+    int backoff = 0;
+    bool firstRun = true;
     while (!stopping) {
         Settings cfg;
         int gen = 0;
+        bool forced = false;
         {
             std::lock_guard<std::mutex> lk(mu);
-            cfg = settings; gen = generation; mimoRefreshReq = false;
+            cfg = settings; gen = generation; forced = mimoRefreshReq; mimoRefreshReq = false;
         }
         if (!cfg.mimoEnabled) {
+            backoff = 0;
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return stopping.load() || mimoRefreshReq || gen != generation; });
             continue;
         }
+        if (firstRun && !forced) {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait_for(lk, std::chrono::milliseconds(2400), [&] { return stopping.load() || mimoRefreshReq || gen != generation; });
+            if (stopping) break;
+        }
+        firstRun = false;
         std::string key = mimoCredential();
         if (key.empty()) {
+            backoff = 0;
             auto *heap = new MiMoState();
             heap->balanceError = L"请在「MiMo」设置页填入 sk-... API Key";
             if (!PostMessageW(controller, MsgMiMoUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
@@ -1572,11 +1607,14 @@ void Application::runMiMoWorker() {
             continue;
         }
         auto st = readMiMo(key, stopping);
+        bool failed = !st.isAvailable && !st.balanceError.empty();
+        backoff = failed ? std::min(backoff + 1, 3) : 0;
         auto *heap = new MiMoState(std::move(st));
         if (!PostMessageW(controller, MsgMiMoUpdate, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
 
+        int waitSec = backoff > 0 ? std::min(300, std::max(30, cfg.mimoInterval) * (1 << backoff)) : cfg.mimoInterval;
         std::unique_lock<std::mutex> lk(mu);
-        cv.wait_for(lk, std::chrono::seconds(cfg.mimoInterval), [&] {
+        cv.wait_for(lk, std::chrono::seconds(waitSec), [&] {
             return stopping.load() || mimoRefreshReq || gen != generation;
         });
     }

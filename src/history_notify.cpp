@@ -16,8 +16,11 @@ void QuotaHistory::recordPoint(const std::string &id, const std::string &account
     std::string acc = accountKey.empty() ? "default" : accountKey;
     auto &s = series_[id];
     int winMins = q->windowMins > 0 ? q->windowMins : defaultMins;
-    bool newCycle = (s.accountKey != acc) ||
-                    (q->resetsAt > 0 && s.resetsAt > 0 && std::abs(q->resetsAt - s.resetsAt) > 1800);
+    bool accountChanged = (s.accountKey != acc);
+    // Unified cycle detection: small resetsAt jitter/drift must NOT wipe the series.
+    double prevRem = s.points.empty() ? -1.0 : s.points.back().remaining;
+    bool newCycle = accountChanged ||
+                    isQuotaCycleReset(s.resetsAt, q->resetsAt, prevRem, q->remaining, winMins);
     if (s.id.empty() || newCycle) {
         s.id = id;
         s.accountKey = acc;
@@ -114,14 +117,9 @@ void QuotaHistory::save(bool force) {
             {"points", pts}
         };
     }
-    auto dir = dataDirectory();
-    auto tmp = dir / L"quota-history.json.tmp";
-    auto dst = dir / L"quota-history.json";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (out) {
-        out << root.dump();
-        out.close();
-        MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+    auto dst = dataDirectory() / L"quota-history.json";
+    // Atomic write: unique temp file + FlushFileBuffers + MoveFileExW (no fixed .tmp path)
+    if (atomicWriteUtf8File(dst, root.dump())) {
         dirty_ = false;
         lastSave_ = now;
     }
@@ -188,10 +186,12 @@ void NotificationEngine::checkWindow(const std::string &key, const std::wstring 
     }
     tr.lastThreshold = th;
 
-    // Detect cycle reset (either resetsAt jumped forward or old reset passed & quota restored to >= 99%)
-    bool cycleAdvanced = (rst > 0 && tr.lastResetsAt > 0 && rst > tr.lastResetsAt + 300) ||
-                         (tr.lastResetsAt > 0 && now >= tr.lastResetsAt && rem >= 99.0 && tr.lastRemaining < 99.0) ||
-                         (rem >= 99.0 && tr.lastRemaining < 85.0);
+    // Detect cycle reset (unified detector: small resetsAt jitter/drift never counts as a reset)
+    int winMins = q->windowMins > 0 ? q->windowMins : (is5h ? 300 : 10080);
+    bool cycleAdvanced =
+        isQuotaCycleReset(tr.lastResetsAt, rst, tr.lastRemaining, rem, winMins) ||
+        // Fallback when the API omits resetsAt: the old cycle end has passed and quota is restored
+        (tr.lastResetsAt > 0 && now >= tr.lastResetsAt && rem >= 99.0 && tr.lastRemaining < 99.0);
 
     if (cycleAdvanced) {
         bool wasUsed = tr.minInCycle < 99.0;

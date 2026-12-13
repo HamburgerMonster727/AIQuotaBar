@@ -31,7 +31,7 @@ struct SettingsWindow {
     BackdropMode backdrop = BackdropMode::Solid;
     MonitorInfoEx monitor;
     int dpi = 96;
-    int page = 0; // 0:外观 1:常规 2:通知 3:数据统计 4:AGY 5:CDX 6:MiniMax 7:DSH 8:MiMo 9:高级
+    SettingsPage page = SettingsPage::Appearance;
     int scrollY = 0;
     int maxScroll = 0;
     bool startupDraft = false;
@@ -50,7 +50,7 @@ struct SettingsWindow {
     int notifyBodyTop = 0;      // sticky top clip Y for Page 2 native EDIT controls
 
     // Data Statistics (Page 3) interactive states
-    int statsPlatform = -1;     // -1:总览 0:AGY 1:Codex 2:DeepSeek 3:MiMo
+    StatsScope statsScope = StatsScope::Overview;
     int statsRange = 7;         // 7 or 30
     bool statsQuotaMode = false;// false:Token, true:Quota% (for AGY/CDX)
     bool statsOverviewTokenMode = false; // false:API花费对比(DS+MiMo), true:Token消耗对比(AGY+CDX)
@@ -85,10 +85,31 @@ struct SettingsWindow {
     float pxf(double v) const { return float(v * dpi / 96.0); }
 
     void reveal(HMONITOR mon = nullptr, int targetPage = -1);
-    void selectPage(int p);
+    void selectPage(SettingsPage p);
+    void selectPage(int p) { selectPage(static_cast<SettingsPage>(std::clamp(p, 0, 9))); }
     void refreshLiveViews();
     void onSystemThemeChanged();
     void render();
+    struct PageLayout {
+        float contentHeight = 0.f;
+        int notifyBodyTop = 0;
+        RECT mmxApiKeyRect{};
+        RECT agy5hThreshRect{};
+        RECT agy7dThreshRect{};
+        RECT cdx5hThreshRect{};
+        RECT cdx7dThreshRect{};
+        RECT mmx5hThreshRect{};
+        RECT mmx7dThreshRect{};
+        RECT dshThreshRect{};
+        RECT mimoThreshRect{};
+    };
+    PageLayout layoutPage(int W, int H);
+    void renderGeneralPage(Graphics &g, float cx, float cw, float &y, const RectF &viewR, int W, int H);
+    void renderStatsPage(Graphics &g, float cx, float cw, float &y, const RectF &viewR);
+    void renderProvidersPage(Graphics &g, float cx, float cw, float &y, const RectF &viewR);
+    bool handleGeneralClick(int id, POINT menuPt);
+    bool handleStatsClick(int id);
+    bool handleProvidersClick(int id, POINT menuPt);
     void syncTokenEditVisibility();
     void syncThresholdEditsToDraft();
     void loadThresholdEditsFromDraft();
@@ -101,6 +122,8 @@ struct SettingsWindow {
     void startBrowserTokenFetch();
     void startMiMoKeyTest();
     void startMiniMaxTest();
+    // Safely cancels + joins all three async test threads (idempotent; safe from destructor / WM_CLOSE / WM_DESTROY).
+    void stopAsyncTests();
     bool saveDraft();
 
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);

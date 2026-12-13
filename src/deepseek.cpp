@@ -290,38 +290,29 @@ static json httpGetDeepSeek(const std::wstring &host, const std::wstring &path,
     if (host != L"platform.deepseek.com") throw std::runtime_error("Invalid DeepSeek host");
     if (!validDeepSeekCredential(token)) throw std::runtime_error("Invalid DeepSeek credential");
 
-    WinHttpGuard session(WinHttpOpen(L"AIQuotaBar/1.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    WinHttpSetTimeouts(session.h, 3000, 3000, 3000, 5000);
-    WinHttpGuard conn(WinHttpConnect(session.h, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
-    WinHttpGuard req(WinHttpOpenRequest(conn.h, L"GET", path.c_str(), nullptr,
-                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
-    DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
+    HttpOptions opts;
+    opts.resolveTimeoutMs = 3000;
+    opts.connectTimeoutMs = 3000;
+    opts.sendTimeoutMs = 3000;
+    opts.receiveTimeoutMs = 5000;
+    opts.allowRedirects = false;
+
     std::wstring headers = L"Accept: application/json\r\nx-client-platform: web\r\nAuthorization: Bearer " + wide(token) + L"\r\n";
-    if (stop || !WinHttpSendRequest(req.h, headers.c_str(), DWORD(headers.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req.h, nullptr))
-        throw std::runtime_error("DeepSeek network error");
+    auto res = httpGet(host, path, headers, &stop, opts);
+    if (res.cancelled) throw std::runtime_error("Cancelled");
+    if (res.truncated) throw std::runtime_error("DeepSeek response too large");
+    if (res.status == 0) throw std::runtime_error("DeepSeek network error");
+    if (res.status == 401) throw std::runtime_error("DeepSeek session expired");
+    if (res.status == 403) throw std::runtime_error("DeepSeek access denied");
+    if (res.status == 429) throw std::runtime_error("DeepSeek rate limited");
+    if (res.status != 200) throw std::runtime_error("DeepSeek HTTP " + std::to_string(res.status));
+    return json::parse(res.body);
+}
 
-    DWORD status = 0, sz = sizeof(status);
-    WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
-    if (status == 401) throw std::runtime_error("DeepSeek session expired");
-    if (status == 403) throw std::runtime_error("DeepSeek access denied");
-    if (status == 429) throw std::runtime_error("DeepSeek rate limited");
-    if (status != 200) throw std::runtime_error("DeepSeek HTTP " + std::to_string(status));
-
-    std::string body;
-    for (;;) {
-        if (stop) throw std::runtime_error("Cancelled");
-        char chunk[8192];
-        DWORD rd = 0;
-        if (!WinHttpReadData(req.h, chunk, sizeof(chunk), &rd)) throw std::runtime_error("DeepSeek network error");
-        if (!rd) break;
-        body.append(chunk, rd);
-        if (body.size() > 2 * 1024 * 1024) throw std::runtime_error("DeepSeek response too large");
-    }
-    return json::parse(body);
+static bool isNonRetryableDeepSeekError(const std::exception &e) {
+    std::string k = e.what();
+    return k == "Cancelled" || k == "DeepSeek session expired" ||
+           k == "DeepSeek access denied" || k == "DeepSeek rate limited";
 }
 
 static std::wstring deepSeekErrText(const std::exception &e) {
@@ -375,7 +366,8 @@ DeepSeekState readDeepSeek(const std::string &rawToken, std::atomic<bool> &stop,
     try {
         try {
             parseDeepSeekCosts(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/cost" + q7, token, stop));
-        } catch (...) {
+        } catch (const std::exception &e) {
+            if (stop || isNonRetryableDeepSeekError(e)) throw;
             parseDeepSeekCosts(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/cost" + q1, token, stop));
         }
         res.costAt = now;
@@ -386,7 +378,8 @@ DeepSeekState readDeepSeek(const std::string &rawToken, std::atomic<bool> &stop,
     try {
         try {
             parseDeepSeekTokens(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/amount" + q7, token, stop));
-        } catch (...) {
+        } catch (const std::exception &e) {
+            if (stop || isNonRetryableDeepSeekError(e)) throw;
             parseDeepSeekTokens(res, transport(L"platform.deepseek.com", L"/api/v0/usage/by_api_key/amount" + q1, token, stop));
         }
         res.tokensAt = now;
@@ -550,13 +543,8 @@ std::string normalizeDeepSeekCredential(const std::string &text) {
 std::string deepSeekCredential() {
     // Check AIQuotaBar credential first, fallback seamlessly to existing CodexQuotaBar credential!
     for (const wchar_t *target : {L"AIQuotaBar.DeepSeek.PlatformToken", L"CodexQuotaBar.DeepSeek.PlatformToken"}) {
-        PCREDENTIALW cred = nullptr;
-        if (CredReadW(target, CRED_TYPE_GENERIC, 0, &cred) && cred) {
-            std::string res(reinterpret_cast<char *>(cred->CredentialBlob), cred->CredentialBlobSize);
-            SecureZeroMemory(cred->CredentialBlob, cred->CredentialBlobSize);
-            CredFree(cred);
-            if (!res.empty()) return res;
-        }
+        std::string res = credReadUtf8(target, false);
+        if (!res.empty()) return res;
     }
     return {};
 }
@@ -564,18 +552,12 @@ std::string deepSeekCredential() {
 void saveDeepSeekCredential(const std::string &value) {
     const wchar_t *target = L"AIQuotaBar.DeepSeek.PlatformToken";
     if (value.empty()) {
-        CredDeleteW(target, CRED_TYPE_GENERIC, 0);
+        credDelete(target);
         return;
     }
     if (!validDeepSeekCredential(value)) throw std::runtime_error("Invalid DeepSeek credential");
-    CREDENTIALW cred{};
-    cred.Type = CRED_TYPE_GENERIC;
-    cred.TargetName = const_cast<LPWSTR>(target);
-    cred.UserName = const_cast<LPWSTR>(L"DeepSeek");
-    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    cred.CredentialBlob = reinterpret_cast<LPBYTE>(const_cast<char *>(value.data()));
-    cred.CredentialBlobSize = DWORD(value.size());
-    if (!CredWriteW(&cred, 0)) throw std::runtime_error("Cannot save DeepSeek credential");
+    if (!credWriteUtf8(target, L"DeepSeek", value))
+        throw std::runtime_error("Cannot save DeepSeek credential");
 }
 
 // ============================================================================
@@ -826,7 +808,9 @@ BrowserTokenResult acquireDefaultBrowserDeepSeekToken(HWND owner, std::atomic<bo
         localDir / L"Google" / L"Chrome" / L"User Data"
     };
 
-    auto tryScan = [&]() -> std::string {
+    // Resolve browser profile directories once (avoid reparsing 64MB Local State every poll)
+    std::vector<fs::path> levelDbDirs;
+    {
         std::error_code ec;
         for (auto &ud : userDatas) {
             if (!fs::is_directory(ud, ec)) continue;
@@ -839,8 +823,16 @@ BrowserTokenResult acquireDefaultBrowserDeepSeekToken(HWND owner, std::atomic<bo
                         prof = ls["profile"]["last_used"].get<std::string>();
                 }
             } catch (...) {}
+            auto dbDir = ud / wide(prof) / L"Local Storage" / L"leveldb";
+            if (fs::is_directory(dbDir, ec)) levelDbDirs.push_back(std::move(dbDir));
+        }
+    }
+
+    auto tryScan = [&]() -> std::string {
+        for (auto &dbDir : levelDbDirs) {
+            if (stop) return {};
             try {
-                auto tok = readLevelDbUserToken(ud / wide(prof) / L"Local Storage" / L"leveldb", stop);
+                auto tok = readLevelDbUserToken(dbDir, stop);
                 if (!tok.empty()) return tok;
             } catch (...) {}
         }
@@ -848,144 +840,29 @@ BrowserTokenResult acquireDefaultBrowserDeepSeekToken(HWND owner, std::atomic<bo
     };
 
     // First try silent read if user is already logged in
+    std::string lastCheckedTok;
     std::string tok = tryScan();
     if (!tok.empty()) {
+        lastCheckedTok = tok;
         auto err = validateDeepSeekCredential(tok, stop);
         if (err.empty()) return {tok, L""};
     }
 
-    // Open platform page in default browser and poll briefly
+    // Open platform page in default browser and poll with progressive backoff;
+    // only hit network validation when a new/changed candidate token appears.
     ShellExecuteW(owner, L"open", L"https://platform.deepseek.com/usage", nullptr, nullptr, SW_SHOWNORMAL);
-    for (int i = 0; i < 12 && !stop; ++i) {
-        Sleep(1000);
+    const int waitMs[] = {1200, 1500, 2000, 2500, 3000, 3500};
+    for (int w : waitMs) {
+        for (int waited = 0; waited < w && !stop; waited += 200) Sleep(200);
+        if (stop) break;
         tok = tryScan();
-        if (!tok.empty()) {
+        if (!tok.empty() && tok != lastCheckedTok) {
+            lastCheckedTok = tok;
             auto err = validateDeepSeekCredential(tok, stop);
             if (err.empty()) return {tok, L""};
         }
     }
     return {{}, L"未在 Edge/Chrome 中检测到有效 DeepSeek 登录态，请在打开的网页登录后重试，或手动粘贴 userToken。"};
-}
-
-std::map<std::string, std::string> scanBrowserLocalStorage(const std::string &origin, std::atomic<bool> &stop) {
-    std::map<std::string, std::string> out;
-    PWSTR local = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) || !local) return out;
-    fs::path localDir(local);
-    CoTaskMemFree(local);
-
-    std::vector<fs::path> userDatas = {
-        localDir / L"Microsoft" / L"Edge" / L"User Data",
-        localDir / L"Google" / L"Chrome" / L"User Data"
-    };
-    std::string pfx = "_" + origin + '\0';
-
-    auto decodeStr = [](const std::string &raw) -> std::string {
-        if (raw.empty()) return {};
-        if (raw.front() == '\1') return raw.substr(1);
-        if (raw.front() == '\0' && raw.size() % 2 == 1) {
-            std::string s;
-            s.reserve(raw.size() / 2);
-            for (size_t i = 1; i < raw.size(); i += 2) s.push_back(raw[i]);
-            return s;
-        }
-        return raw;
-    };
-
-    struct Entry { uint64_t seq = 0; std::string val; };
-    std::map<std::string, Entry> latest;
-
-    auto offerEntry = [&](View key, View data, uint64_t seq, unsigned type) {
-        if (key.size() <= pfx.size() || key.substr(0, pfx.size()) != pfx) return;
-        std::string k = decodeStr(std::string(key.substr(pfx.size())));
-        if (k.empty()) return;
-        auto it = latest.find(k);
-        if (it == latest.end() || seq > it->second.seq) {
-            latest[k] = {seq, type ? decodeStr(std::string(data)) : std::string()};
-        }
-    };
-
-    std::error_code ec;
-    for (auto &ud : userDatas) {
-        if (stop || !fs::is_directory(ud, ec)) continue;
-        std::string prof = "Default";
-        try {
-            size_t b = DbLimit;
-            auto ls = json::parse(readSharedFile(ud / L"Local State", b), nullptr, false);
-            if (ls.is_object() && ls.contains("profile") && ls["profile"].is_object()) {
-                if (ls["profile"].contains("last_used") && ls["profile"]["last_used"].is_string())
-                    prof = ls["profile"]["last_used"].get<std::string>();
-            }
-        } catch (...) {}
-
-        fs::path db = ud / wide(prof) / L"Local Storage" / L"leveldb";
-        if (!fs::exists(db, ec)) continue;
-        try {
-            size_t budget = 256 * 1024 * 1024;
-            auto cur = readSharedFile(db / L"CURRENT", budget);
-            req(cur.size() > 10 && cur.back() == '\n');
-            auto mname = cur.substr(0, cur.size() - 1);
-            auto mbytes = readSharedFile(db / wide(mname), budget);
-            std::set<uint64_t> tables;
-            uint64_t logNo = 0, prevLog = 0;
-            walkRecords(mbytes, [&](View in) {
-                while (!in.empty()) {
-                    auto tag = uvarint(in);
-                    if (tag == 1) fieldV(in);
-                    else if (tag == 2) logNo = uvarint(in);
-                    else if (tag == 9) prevLog = uvarint(in);
-                    else if (tag == 3 || tag == 4) uvarint(in);
-                    else if (tag == 5) { uvarint(in); fieldV(in); }
-                    else if (tag == 6) { uvarint(in); tables.erase(uvarint(in)); }
-                    else if (tag == 7) { uvarint(in); auto num = uvarint(in); uvarint(in); fieldV(in); fieldV(in); tables.insert(num); }
-                    else req(false);
-                }
-            });
-            for (auto n : tables) {
-                if (stop) break;
-                std::wostringstream ss; ss << std::setw(6) << std::setfill(L'0') << n;
-                auto p = db / (ss.str() + L".ldb");
-                if (!fs::exists(p, ec)) p = db / (ss.str() + L".sst");
-                if (!fs::exists(p, ec)) continue;
-                auto file = readSharedFile(p, budget);
-                req(file.size() >= 48 && ufixed(file, file.size() - 8, 8) == 0xdb4775248b80fb57ULL);
-                auto footer = View(file).substr(file.size() - 48, 40);
-                readHandle(footer);
-                auto idx = readTableBlock(file, readHandle(footer));
-                walkBlockEntries(idx, [&](View, View val) {
-                    auto dblk = readTableBlock(file, readHandle(val));
-                    walkBlockEntries(dblk, [&](View k, View v) {
-                        if (k.size() < 8) return;
-                        auto tag = ufixed(k, k.size() - 8, 8);
-                        offerEntry(k.substr(0, k.size() - 8), v, tag >> 8, unsigned(tag & 255));
-                    });
-                });
-            }
-            for (auto &ent : fs::directory_iterator(db, ec)) {
-                if (stop) break;
-                if (ent.path().extension() != L".log") continue;
-                auto stem = utf8(ent.path().stem().wstring());
-                uint64_t n = 0;
-                try { n = std::stoull(stem); } catch (...) { continue; }
-                if (n < logNo && n != prevLog) continue;
-                auto data = readSharedFile(ent.path(), budget);
-                walkRecords(data, [&](View in) {
-                    if (in.size() < 12) return;
-                    auto seq = ufixed(in, 0, 8), cnt = ufixed(in, 8, 4); in.remove_prefix(12);
-                    for (uint64_t i = 0; i < cnt && !in.empty(); ++i) {
-                        auto type = uint8_t(in.front()); in.remove_prefix(1);
-                        auto k = fieldV(in); auto v = type ? fieldV(in) : View();
-                        offerEntry(k, v, seq + i, type);
-                    }
-                });
-            }
-        } catch (...) {}
-    }
-
-    for (const auto &[k, e] : latest) {
-        if (!e.val.empty()) out[k] = e.val;
-    }
-    return out;
 }
 
 } // namespace aqb

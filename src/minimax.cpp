@@ -6,89 +6,6 @@ namespace aqb {
 
 namespace {
 constexpr wchar_t kMmxApiCredTarget[] = L"AIQuotaBar.MiniMax.ApiKey";
-constexpr wchar_t kMmxConsoleCredTarget[] = L"AIQuotaBar.MiniMax.ConsoleToken";
-
-struct MmxHttpGuard {
-    HINTERNET h = nullptr;
-    explicit MmxHttpGuard(HINTERNET v = nullptr) : h(v) {}
-    ~MmxHttpGuard() { if (h) WinHttpCloseHandle(h); }
-    operator HINTERNET() const { return h; }
-};
-
-std::string readCred(const wchar_t *target) {
-    PCREDENTIALW cred = nullptr;
-    if (!CredReadW(target, CRED_TYPE_GENERIC, 0, &cred) || !cred) return {};
-    std::string val;
-    if (cred->CredentialBlob && cred->CredentialBlobSize > 0) {
-        val.assign(reinterpret_cast<const char *>(cred->CredentialBlob), cred->CredentialBlobSize);
-    }
-    CredFree(cred);
-    return normalizeMiniMaxCredential(val);
-}
-
-void writeCred(const wchar_t *target, const std::string &raw) {
-    std::string cleaned = normalizeMiniMaxCredential(raw);
-    if (cleaned.empty()) {
-        CredDeleteW(target, CRED_TYPE_GENERIC, 0);
-        return;
-    }
-    CREDENTIALW cred{};
-    cred.Type = CRED_TYPE_GENERIC;
-    cred.TargetName = const_cast<LPWSTR>(target);
-    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    cred.CredentialBlobSize = DWORD(cleaned.size());
-    cred.CredentialBlob = reinterpret_cast<LPBYTE>(cleaned.data());
-    cred.UserName = const_cast<LPWSTR>(L"minimax");
-    CredWriteW(&cred, 0);
-}
-
-struct HttpResp {
-    DWORD status = 0;
-    std::string body;
-    std::wstring error;
-};
-
-HttpResp mmxHttpGet(const std::wstring &host, const std::wstring &path,
-                    const std::wstring &extraHeaders, std::atomic<bool> &stop) {
-    HttpResp res;
-    MmxHttpGuard sess(WinHttpOpen(L"AIQuotaBar/1.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!sess) { res.error = L"WinHTTP 初始化失败"; return res; }
-    WinHttpSetTimeouts(sess, 6000, 6000, 8000, 10000);
-
-    MmxHttpGuard conn(WinHttpConnect(sess, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
-    if (!conn) { res.error = L"无法连接 MiniMax 服务器"; return res; }
-
-    MmxHttpGuard req(WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
-    if (!req) { res.error = L"创建 MiniMax 请求失败"; return res; }
-
-    if (!extraHeaders.empty()) {
-        WinHttpAddRequestHeaders(req, extraHeaders.c_str(), DWORD(-1),
-                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    }
-    if (stop) { res.error = L"已取消"; return res; }
-
-    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req, nullptr)) {
-        res.error = L"连接 MiniMax 接口失败，请检查网络";
-        return res;
-    }
-    DWORD sz = sizeof(res.status);
-    WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &res.status, &sz, WINHTTP_NO_HEADER_INDEX);
-
-    DWORD avail = 0;
-    while (!stop && WinHttpQueryDataAvailable(req, &avail) && avail > 0) {
-        size_t oldSz = res.body.size();
-        if (oldSz + avail > 2 * 1024 * 1024) break;
-        res.body.resize(oldSz + avail);
-        DWORD rd = 0;
-        if (!WinHttpReadData(req, res.body.data() + oldSz, avail, &rd)) break;
-        res.body.resize(oldSz + rd);
-    }
-    return res;
-}
 
 int64_t parseTimestampAny(const json &obj, const char *k1, const char *k2 = nullptr, const char *k3 = nullptr) {
     const char *keys[3] = {k1, k2, k3};
@@ -134,11 +51,21 @@ std::string normalizeMiniMaxCredential(const std::string &raw) {
     return s;
 }
 
-std::string minimaxApiKey() { return readCred(kMmxApiCredTarget); }
-void saveMiniMaxApiKey(const std::string &key) { writeCred(kMmxApiCredTarget, key); }
+std::string minimaxApiKey() {
+    return normalizeMiniMaxCredential(credReadUtf8(kMmxApiCredTarget));
+}
+
+bool saveMiniMaxApiKey(const std::string &key) {
+    std::string cleaned = normalizeMiniMaxCredential(key);
+    if (cleaned.empty()) return credDelete(kMmxApiCredTarget);
+    return credWriteUtf8(kMmxApiCredTarget, L"minimax", cleaned);
+}
 
 bool parseMiniMaxRemainsJson(const json &j, MiniMaxState &out, int64_t now) {
     if (!j.is_object()) return false;
+    // Always start from a clean slate: stale windows from a previous payload must never leak through.
+    out.hour.reset();
+    out.week.reset();
     if (j.contains("base_resp") && j["base_resp"].is_object()) {
         int code = j["base_resp"].value("status_code", 0);
         if (code != 0) return false;
@@ -176,9 +103,12 @@ bool parseMiniMaxRemainsJson(const json &j, MiniMaxState &out, int64_t now) {
             double intTotal = readNum(m, "current_interval_total_count", -1.0);
             double intRem = readNum(m, "current_interval_usage_count", -1.0);
             int64_t remTimeSec = int64_t(readNum(m, "remains_time", -1.0));
-            if (remTimeSec > 864000LL) remTimeSec /= 1000; // ms -> sec
+            // Values above 10,000,000 are milliseconds; smaller values (e.g. 500000) are already seconds.
+            if (remTimeSec > 10000000LL) remTimeSec /= 1000;
             int64_t intReset = parseTimestampAny(m, "end_time", "reset_time", "interval_reset_time");
-            if (intReset <= 0 && remTimeSec > 0) intReset = now + remTimeSec;
+            // Fallback only when the server omits end_time: snap to the nearest 60s boundary
+            // so the resetsAt value does not drift by a few seconds between polls.
+            if (intReset <= 0 && remTimeSec > 0) intReset = ((now + remTimeSec + 30) / 60) * 60;
 
             if (remPct >= 0.0) {
                 double pct = (remPct <= 1.0001 && !m.contains("current_interval_remaining_percent") && !m.contains("current_weekly_usage_count"))
@@ -197,9 +127,9 @@ bool parseMiniMaxRemainsJson(const json &j, MiniMaxState &out, int64_t now) {
             double wkTotal = readNum(m, "current_weekly_total_count", -1.0);
             double wkRem = readNum(m, "current_weekly_usage_count", -1.0);
             int64_t wkRemSec = int64_t(readNum(m, "weekly_remains_time", -1.0));
-            if (wkRemSec > 864000LL) wkRemSec /= 1000;
+            if (wkRemSec > 10000000LL) wkRemSec /= 1000;
             int64_t wkReset = parseTimestampAny(m, "weekly_end_time", "weekly_reset_time");
-            if (wkReset <= 0 && wkRemSec > 0) wkReset = now + wkRemSec;
+            if (wkReset <= 0 && wkRemSec > 0) wkReset = ((now + wkRemSec + 30) / 60) * 60;
 
             if (wkPct >= 0.0) {
                 double pct = (wkPct <= 1.0001 && !m.contains("current_weekly_remaining_percent"))
@@ -238,6 +168,20 @@ bool parseMiniMaxRemainsJson(const json &j, MiniMaxState &out, int64_t now) {
     return any;
 }
 
+namespace {
+// Remembers the quota endpoint that last answered successfully for each region so that
+// subsequent polls try it first instead of walking all three paths again.
+std::mutex &mmxEndpointMutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::map<std::string, int> &mmxEndpointCache() {
+    static std::map<std::string, int> cache;
+    return cache;
+}
+} // namespace
+
 MiniMaxState readMiniMax(const std::string &apiKey, const std::string &region, std::atomic<bool> &stop) {
     MiniMaxState res;
     res.region = (region == "global") ? "global" : "cn";
@@ -258,23 +202,57 @@ MiniMaxState readMiniMax(const std::string &apiKey, const std::string &region, s
         L"/v1/api/openplatform/coding_plan/remains",
         L"/backend/account/token_plan/remains_percent"
     };
+    constexpr int kPathCount = 3;
+
+    // Preferred endpoint first (cached per region), remaining ones as fallback.
+    std::array<int, kPathCount> order{};
+    {
+        std::lock_guard<std::mutex> lk(mmxEndpointMutex());
+        int preferred = -1;
+        if (auto it = mmxEndpointCache().find(res.region); it != mmxEndpointCache().end())
+            preferred = it->second;
+        int n = 0;
+        if (preferred >= 0 && preferred < kPathCount) order[size_t(n++)] = preferred;
+        for (int i = 0; i < kPathCount; ++i)
+            if (i != preferred) order[size_t(n++)] = i;
+    }
 
     bool ok = false;
-    DWORD lastStatus = 0;
+    int lastStatus = 0;
     std::wstring lastErr;
-    for (const wchar_t *p : kQuotaPaths) {
-        if (stop) { res.error = L"已取消"; return res; }
-        auto hr = mmxHttpGet(host, p, bearerHdr, stop);
-        if (!hr.error.empty()) { lastErr = hr.error; continue; }
+    for (int i = 0; i < kPathCount; ++i) {
+        int pathIdx = order[size_t(i)];
+        if (stop.load()) { res.error = L"已取消"; return res; }
+        auto hr = httpGet(host, kQuotaPaths[pathIdx], bearerHdr, &stop);
+        if (hr.cancelled || stop.load()) { res.error = L"已取消"; return res; }
+        if (hr.truncated) {
+            // Explicit failure: a partial body cannot be trusted for quota percentages.
+            res.hour.reset();
+            res.week.reset();
+            res.error = L"MiniMax 响应过大（超过 2MB），已中止读取";
+            return res;
+        }
+        if (!hr.error.empty()) { lastErr = L"连接 MiniMax 接口失败，请检查网络"; continue; }
         lastStatus = hr.status;
         if (hr.status == 401 || hr.status == 403) {
-            lastErr = L"M Plan API Key 无效或已过期";
+            // Short-circuit: the remaining endpoints share the same credential and would fail identically.
+            res.hour.reset();
+            res.week.reset();
+            res.error = L"M Plan API Key 无效或已过期";
+            return res;
+        }
+        if (hr.status == 429 || hr.status == 503) {
+            lastErr = hr.retryAfterSec > 0
+                ? (L"MiniMax 接口限流，请 " + std::to_wstring(hr.retryAfterSec) + L" 秒后重试")
+                : L"MiniMax 接口限流或繁忙，请稍后重试";
             continue;
         }
         if (hr.status >= 200 && hr.status < 300) {
             auto parsed = json::parse(hr.body, nullptr, false);
             if (!parsed.is_discarded() && parseMiniMaxRemainsJson(parsed, res, now)) {
                 ok = true;
+                std::lock_guard<std::mutex> lk(mmxEndpointMutex());
+                mmxEndpointCache()[res.region] = pathIdx;
                 break;
             }
             if (parsed.is_object() && parsed.contains("base_resp") && parsed["base_resp"].is_object()) {
@@ -287,6 +265,8 @@ MiniMaxState readMiniMax(const std::string &apiKey, const std::string &region, s
     }
 
     if (!ok) {
+        res.hour.reset();
+        res.week.reset();
         res.error = !lastErr.empty() ? lastErr
                   : (lastStatus ? (L"MiniMax 接口响应无法解析（HTTP " + std::to_wstring(lastStatus) + L"）")
                                 : L"读取 MiniMax 额度失败，请检查 API Key 与站点设置");

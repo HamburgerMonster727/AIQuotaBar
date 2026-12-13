@@ -88,9 +88,39 @@ struct LocalUsageTracker {
     std::map<std::wstring, FileCacheEntry> agyFileCache;
     std::map<std::wstring, FileCacheEntry> cdxFileCache;
 
+    // --- Safe persistence -------------------------------------------------
+    // All disk writes go through aqb::atomicWriteUtf8File() (unique temp name +
+    // FlushFileBuffers + MoveFileExW) and are serialized by saveMu_ (never held
+    // together with mu in the reverse order: order is always mu -> saveMu_).
+    // snapshotJson_ is rebuilt under mu by every mutator, so public save() can
+    // persist without blocking on (or dead-locking against) an external caller
+    // that already holds mu (e.g. Application::stop()).
+    mutable std::mutex saveMu_;
+    mutable std::string snapshotJson_;
+    mutable bool snapshotValid_ = false;
+    mutable std::atomic<bool> pendingFlush_{false};
+    mutable int64_t lastSaveAt_ = 0; // guarded by saveMu_
+    static constexpr int64_t kSaveIntervalSec = 30;
+
+    LocalUsageTracker() = default;
+    ~LocalUsageTracker();
+    LocalUsageTracker(const LocalUsageTracker &) = delete;
+    LocalUsageTracker &operator=(const LocalUsageTracker &) = delete;
+
     void load(const fs::path &overrideFile = {});
     void backfillFromQuotaHistory(const fs::path &overrideHistoryFile = {}, bool persist = true);
-    void save(const fs::path &overrideFile = {}) const;
+
+    // Public entry point: safe from any thread, force=true bypasses the 30s throttle.
+    void save(const fs::path &overrideFile = {}, bool force = true) const;
+    void save(bool force) const { save({}, force); }
+    // Internal helper for callers that already hold mu.
+    void saveLocked(const fs::path &overrideFile = {}, bool force = true) const;
+    // Rebuild the serialized snapshot; caller must hold mu.
+    void refreshSnapshotLocked() const;
+    // Atomic disk write of the current snapshot; throttled unless force.
+    void writeSnapshot(const fs::path &overrideFile, bool force) const;
+    // observe* helper: refresh snapshot + throttled write; caller must hold mu.
+    void maybeSaveLocked(bool persist) const;
 
     void observeAgy(const AgyState &state, int64_t now = utcNow(), bool persist = true);
     void observeCodex(const CodexState &state, int64_t now = utcNow(), bool persist = true);

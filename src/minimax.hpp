@@ -32,7 +32,8 @@ struct MiniMaxState {
 // Windows Credential Manager storage (encrypted at rest, never written to settings.json)
 std::string normalizeMiniMaxCredential(const std::string &raw);
 std::string minimaxApiKey();
-void saveMiniMaxApiKey(const std::string &key);
+// Returns true when the credential was stored (or successfully cleared).
+bool saveMiniMaxApiKey(const std::string &key);
 
 // Pure JSON parser (unit-testable in --self-test)
 bool parseMiniMaxRemainsJson(const json &j, MiniMaxState &out, int64_t now = utcNow());

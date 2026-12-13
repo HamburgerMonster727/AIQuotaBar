@@ -1,12 +1,17 @@
 # AI Quota Bar
 
-[![Version](https://img.shields.io/badge/version-v1.3-blue.svg)](https://github.com/HamburgerMonster727/AIQuotaBar/releases)
+[![Version](https://img.shields.io/badge/version-v1.4-blue.svg)](https://github.com/HamburgerMonster727/AIQuotaBar/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%2010%20x64-0078D6.svg)](#编译与运行)
 [![Language](https://img.shields.io/badge/C%2B%2B-17%20Win32%20Native-00599C.svg)](#技术架构与实现亮点)
 
-**原生 Windows 11 任务栏 AI 额度与用量监控条（v1.3）** —— 采用纯 C++17 与 Win32 API 静态编译构建，单文件便携运行（约 2.2 MB，零外部运行时依赖），在任务栏一站式实时呈现 **Antigravity（Gemini / Claude）**、**OpenAI Codex**、**MiniMax（稀宇科技）**、**DeepSeek** 与 **小米 MiMo** 五大平台的额度余量、账户余额、重置倒计时与 7/30 日多模型消耗统计。
+**原生 Windows 11 任务栏 AI 额度与用量监控条（v1.4）** —— 采用纯 C++17 与 Win32 API 静态编译构建，单文件便携运行（约 2.3 MB，零外部运行时依赖），在任务栏一站式实时呈现 **Antigravity（Gemini / Claude）**、**OpenAI Codex**、**MiniMax（稀宇科技）**、**DeepSeek** 与 **小米 MiMo** 五大平台的额度余量、账户余额、重置倒计时与 7/30 日多模型消耗统计。
 
 ![任务栏五合一与独立拆分展示](docs/images/taskbar-bar.png)
+
+> **v1.4 新增亮点**
+> - **设置中心模块化架构拆分**：将原 3,000+ 行设置窗口按职责拆分为 `settings_window.cpp`（窗口宿主与 `layoutPage()`）、`settings_general.cpp`（外观/常规/通知/高级）、`settings_stats.cpp`（纯聚合函数 `buildStatsView()` 与统计视图）及 `settings_providers.cpp`（五大平台配置页），统一使用强类型 `enum class Platform / StatsScope / SettingsPage`。
+> - **核心自测闭环与边界加固**：新增 MiniMax `resetsAt` 稳定性与周期防重、MiMo 7/30 日 `usage + billing` 口径一致性、统计页短数组（`<7`/`<30`）越界保护与跨币种（USD + CNY）分列展示自测。
+> - **全口径版本对齐**：同步 `AppVersion`、`User-Agent`、`app.rc`、`app.manifest`、文档与 5 平台说明至 `v1.4`。
 
 > **v1.3 新增亮点**
 > - **接入 MiniMax（稀宇科技）M Plan 额度监控**：支持国内站（`minimaxi.com`）与国际站（`minimax.io`）双区域，实时展示 `5h` / `7d` 剩余额度、套餐档位与重置倒计时；API Key 加密托管于 Windows 凭据管理器。
@@ -103,11 +108,11 @@
 - **五合一合并 / 独立拆分**：默认紧凑单条嵌入任务栏，也可一键拆分为 AGY / CDX / MMX / DSH / MiMo 五个独立可拖拽小组件，并内置「最少保留 1 个激活组件」防误关保护。
 - **UIA 智能避让系统图标**：通过 Windows UI Automation 实时探测任务栏开始按钮、固定应用图标与托盘区边界，自动求解无重叠空位，配合 240ms 三次缓出动画平滑滑移。
 - **多显示器与全屏智能感知**：支持全部显示器 / 仅主屏 / 指定显示器，按「显示器 + 组件类型」分别记忆坐标；自动识别全屏游戏/视频并隐藏（智能忽略 Snipaste、PixPin、微信/QQ 截图等悬浮壳层窗口）。
-- **高可靠生命周期恢复与托盘摘要**：监听 `TaskbarCreated`（Explorer 重启自动重建）、`WM_POWERBROADCAST`（休眠唤醒静默重建通知基线）、`WM_WTSSESSION_CHANGE`（锁屏解锁自动刷新）与 IP Helper 网络接口变更（切网/重连自动刷新）；鼠标悬停系统托盘图标可实时查看四平台额度与余额摘要。
+- **高可靠生命周期恢复与托盘摘要**：监听 `TaskbarCreated`（Explorer 重启自动重建）、`WM_POWERBROADCAST`（休眠唤醒静默重建通知基线）、`WM_WTSSESSION_CHANGE`（锁屏解锁自动刷新）与 IP Helper 网络接口变更（切网/重连自动刷新）；鼠标悬停系统托盘图标可实时查看五平台额度与余额摘要。
 
 ### 独立通知引擎、自定义阈值与免打扰
 
-- **单模型单窗口严格独立**：Gemini 5h/7d、Claude 5h/7d、Codex 5h/7d 的重置提醒与低额度预警各自独立推送；v1.1 起 AGY 5h/7d 与 Codex 5h/7d 均支持 **1%–99% 独立自定义阈值** 与快捷预设，并联动任务栏数字变色；同周期防重，支持「仅曾消耗过才发重置提醒」，切号与唤醒时静默重建基线杜绝误报。
+- **单模型单窗口严格独立**：Gemini 5h/7d、Claude 5h/7d、Codex 5h/7d 与 MiniMax 5h/7d 的重置提醒与低额度预警各自独立推送；AGY / Codex / MiniMax 5h 与 7d 均支持 **1%–99% 独立自定义阈值** 与快捷预设，并联动任务栏数字变色；同周期防重，支持「仅曾消耗过才发重置提醒」，切号与唤醒时静默重建基线杜绝误报。
 - **Codex 重置卡专项提醒**：实时监测可用重置卡新增（`+N` 立即推送）、本地自然日差 1 天「明天到期提醒」与到期前 1 小时紧急预警。
 - **DeepSeek / MiMo 自定义余额预警**：支持独立开关、自定义人民币预警阈值（默认 `¥5.00`，含快捷预设）及余额耗尽（`¥0.00`）紧急提醒，推送带有平台专属品牌图标的 Win11 通知，充值后自动复位重新布防。
 - **全屏与夜间免打扰（DND）**：支持全屏游戏/视频自动静音通知及自定义夜间静默时段（支持跨午夜如 `23:00–08:00`），同时提供 `¥0.00` 余额耗尽紧急穿透选项。
@@ -116,7 +121,7 @@
 
 ## 技术架构与实现亮点
 
-本项目坚持 **纯原生 Win32 + C++17** 架构，不依赖 Electron、WebView2、Qt 或 .NET 运行时，最终编译产物为单个静态链接可执行文件（约 2.1 MB），空闲内存与 CPU 占用极低。
+本项目坚持 **纯原生 Win32 + C++17** 架构，不依赖 Electron、WebView2、Qt 或 .NET 运行时，最终编译产物为单个静态链接可执行文件（约 2.3 MB），空闲内存与 CPU 占用极低。
 
 ```mermaid
 flowchart LR
@@ -188,8 +193,8 @@ flowchart LR
 ├── scripts/
 │   └── build.ps1               # MSYS2 UCRT64 一键静态编译脚本
 ├── src/
-│   ├── main.cpp                # 入口、单实例互斥锁、--statusline-sink 与 52 项自测套件
-│   ├── core.hpp / core.cpp     # 数据模型、Settings 序列化、多显示器/全屏/开机自启
+│   ├── main.cpp                # 入口、单实例互斥锁、--statusline-sink 与 74 项自测套件
+│   ├── core.hpp / core.cpp     # 数据模型、Platform 枚举、Settings 序列化、多显示器/全屏/开机自启
 │   ├── providers.hpp / .cpp    # Antigravity (agy CLI / StatusLine) & Codex (JSON-RPC)
 │   ├── deepseek.hpp / .cpp     # DeepSeek WinHTTP、30日账单、WinCred 与只读 LevelDB 解析
 │   ├── mimo.hpp / .cpp         # 小米 MiMo 官方财务 OpenAPI、7/30日账单与 WinCred 托管
@@ -197,11 +202,15 @@ flowchart LR
 │   ├── usage_stats.hpp / .cpp  # 本地 transcript/sessions 增量解析与周期低水位线统计
 │   ├── history_notify.hpp/.cpp # 历史采样持久化、独立窗口 + 余额预警引擎与 Win11 Toast
 │   ├── taskbar_uia.hpp / .cpp  # UI Automation 任务栏控件探测与无重叠回溯布局求解
-│   ├── drawing.hpp / .cpp      # DWM 毛玻璃、GDI+ 7 种任务栏样式与四平台交互悬浮卡
+│   ├── drawing.hpp / .cpp      # DWM 毛玻璃、GDI+ 7 种任务栏样式与五平台交互悬浮卡
 │   ├── app.hpp / .cpp          # 任务栏嵌入层、悬浮卡控制器、托盘菜单与多线程协调
-│   ├── settings_window.hpp/.cpp# 10 标签页原生毛玻璃设置窗口与交互式数据统计页面
-│   ├── app.manifest            # PerMonitorV2 DPI 感知与 Common-Controls v6 清单
-│   ├── app.rc                  # 图标、v1.3 版本信息与内嵌品牌 PNG 资源定义
+│   ├── settings_window.hpp/.cpp# 10 标签页设置窗口宿主、layoutPage() 与事件分发
+│   ├── settings_internal.hpp   # 设置页共享控件 ID、绘图原语声明
+│   ├── settings_general.cpp    # 外观（吸顶预览）、常规、通知与高级设置页
+│   ├── settings_stats.hpp/.cpp # 纯统计聚合 buildStatsView() 与 5 平台数据统计页
+│   ├── settings_providers.cpp  # Antigravity / Codex / MiniMax / DeepSeek / MiMo 配置页
+│   ├── app.manifest            # PerMonitorV2 DPI 感知、v1.4.0.0 与 Common-Controls v6 清单
+│   ├── app.rc                  # 图标、v1.4 版本信息与内嵌品牌 PNG 资源定义
 │   └── vendor/
 │       ├── json.hpp            # nlohmann/json 单头文件 JSON 库
 │       └── LICENSE-json.txt
@@ -235,7 +244,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Compiler 'D:\msys6
 
 ### 运行内置单元测试
 
-项目内置 **52 项单元测试**（覆盖 AGY / Codex / DeepSeek / MiMo 解析、模块排序、本地日志增量统计、低水位线防抖、自定义低额度/余额预警与免打扰状态机、UIA 无重叠布局）：
+项目内置 **74 项单元测试**（覆盖 AGY / Codex / MiniMax / DeepSeek / MiMo 解析、MiniMax `resetsAt` 稳定性与周期防重、MiMo 7/30 日账单一致性、统计页短数组与跨币种边界、模块排序、本地日志增量统计、低水位线防抖、自定义低额度/余额预警与免打扰状态机、UIA 无重叠布局）：
 
 ```powershell
 .\artifacts\AIQuotaBar.exe --self-test
@@ -250,9 +259,9 @@ Get-Content .\artifacts\self-test.log
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `--mock` | 使用内置四平台模拟数据启动（含 AGY、Codex、DeepSeek、MiMo 与 7/30 日统计示例），便于无账号预览与外观调试 |
+| `--mock` | 使用内置五平台模拟数据启动（含 AGY、Codex、MiniMax、DeepSeek、MiMo 与 7/30 日统计示例），便于无账号预览与外观调试 |
 | `--settings` | 启动后直接打开设置窗口（若程序已在运行，二次启动也会自动唤醒已有实例的设置窗口） |
-| `--self-test` | 运行内置 52 项单元测试并将结果写入可执行文件同目录下的 `self-test.log` 后退出 |
+| `--self-test` | 运行内置 74 项单元测试并将结果写入可执行文件同目录下的 `self-test.log` 后退出 |
 | `--statusline-sink` | Antigravity StatusLine Hook 专用的零弹窗标准输入接收模式（由程序自动配置调用） |
 
 ### 本地数据与便携卸载

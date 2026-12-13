@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "settings_stats.hpp"
 #include <iostream>
 
 namespace aqb {
@@ -314,12 +315,12 @@ int runSelfTests(std::ostream &out) {
               "quota-history.json backfill is accurate and idempotent");
     }
 
-    // 10. Test DeepSeek & MiMo customizable low-balance Win11 alerts + anti-spam + recharge reset + v1.0 version
+    // 10. Test DeepSeek & MiMo customizable low-balance Win11 alerts + anti-spam + recharge reset + v1.4 version
     {
         Settings s;
-        check(std::wstring(AppVersion) == L"1.3" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
+        check(std::wstring(AppVersion) == L"1.4" && s.notifyDshLowBalance && s.notifyMimoLowBalance &&
               std::abs(s.notifyDshLowThreshold - 5.0) < 0.001 && std::abs(s.notifyMimoLowThreshold - 5.0) < 0.001,
-              "AppVersion is v1.3 and DS/MiMo balance alerts default to 5.0 RMB");
+              "AppVersion is v1.4 and DS/MiMo balance alerts default to 5.0 RMB");
         s.dshEnabled = true; s.mimoEnabled = true;
         s.notifyDshLowThreshold = 10.0; s.notifyMimoLowThreshold = 5.0;
         auto sRt = Settings::fromJson(s.toJson());
@@ -492,6 +493,281 @@ int runSelfTests(std::ostream &out) {
         auto migrated = Settings::fromJson(legacyJ);
         check(migrated.moduleOrder.size() == 5 && migrated.moduleOrder[2] == "mmx",
               "Legacy 4-module moduleOrder migrates MiniMax to 3rd position (after Codex)");
+
+        // P0: MiniMax remains_time fallback stability (60s bucketing) + ms/s threshold + no false reset toast
+        json driftJ1 = json::parse(R"({
+            "model_remains": [{
+                "model_name": "general",
+                "remains_time": 12000,
+                "current_interval_remaining_percent": 75,
+                "weekly_remains_time": 400000,
+                "current_weekly_remaining_percent": 82
+            }],
+            "base_resp": {"status_code": 0}
+        })");
+        json driftJ2 = json::parse(R"({
+            "model_remains": [{
+                "model_name": "general",
+                "remains_time": 11983,
+                "current_interval_remaining_percent": 75,
+                "weekly_remains_time": 399983,
+                "current_weekly_remaining_percent": 82
+            }],
+            "base_resp": {"status_code": 0}
+        })");
+        MiniMaxState d1, d2;
+        bool okD1 = parseMiniMaxRemainsJson(driftJ1, d1, 1796990000);
+        bool okD2 = parseMiniMaxRemainsJson(driftJ2, d2, 1796990017);
+        check(okD1 && okD2 && d1.hour && d2.hour && d1.hour->resetsAt == d2.hour->resetsAt &&
+              d1.week && d2.week && d1.week->resetsAt == d2.week->resetsAt,
+              "MiniMax remains_time fallback buckets resetsAt stably across polls");
+
+        // P0: isQuotaCycleReset guards against small resetsAt drift while detecting real rollover
+        check(!isQuotaCycleReset(1796990000, 1796990600, 75.0, 74.0, 300) &&
+              isQuotaCycleReset(1796990000, 1797008000, 40.0, 100.0, 300),
+              "isQuotaCycleReset ignores small drift and detects real 5h rollover");
+
+        // P0: NotificationEngine does not spam reset toast on small MiniMax resetsAt drift
+        {
+            NotificationEngine ne;
+            Settings ns;
+            ns.notifyMmxReset = true;
+            ns.notifyMmxLow5h = false;
+            ns.notifyMmxLow7d = false;
+            d1.error.clear();
+            d1.updatedAt = 1796990000;
+            d1.accountKey = "mmx_drift_test";
+            auto t1 = ne.observeMiniMax(d1, ns);
+            MiniMaxState dDrift = d1;
+            dDrift.hour->resetsAt += 600; // +10 min drift (< half of 5h window)
+            auto t2 = ne.observeMiniMax(dDrift, ns);
+            check(t1.empty() && t2.empty(),
+                  "NotificationEngine suppresses false MiniMax reset toast on small resetsAt drift");
+        }
+
+        // P1: atomicWriteUtf8File round-trip and overwrite
+        {
+            auto tmpTest = fs::temp_directory_path() / L"aqb_atomic_selftest.json";
+            bool w1 = atomicWriteUtf8File(tmpTest, "{\"v\":1}");
+            bool w2 = atomicWriteUtf8File(tmpTest, "{\"v\":2}");
+            std::ifstream in(tmpTest, std::ios::binary);
+            std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            in.close();
+            std::error_code ec;
+            fs::remove(tmpTest, ec);
+            check(w1 && w2 && got == "{\"v\":2}",
+                  "atomicWriteUtf8File writes and overwrites atomically");
+        }
+    }
+
+    // 12. P3: MiniMax fixed-sample resetsAt stability & cycle deduplication
+    {
+        int64_t now = 1796980000;
+        json fixedEndJ = json::parse(R"({
+            "model_remains": [{
+                "model_name": "general",
+                "end_time": 1796998000000,
+                "weekly_end_time": 1797584800000,
+                "current_interval_remaining_percent": 65,
+                "current_weekly_remaining_percent": 80
+            }],
+            "base_resp": {"status_code": 0}
+        })");
+        MiniMaxState p1, p2, p3;
+        bool b1 = parseMiniMaxRemainsJson(fixedEndJ, p1, now);
+        bool b2 = parseMiniMaxRemainsJson(fixedEndJ, p2, now + 30);
+        bool b3 = parseMiniMaxRemainsJson(fixedEndJ, p3, now + 60);
+        check(b1 && b2 && b3 && p1.hour && p2.hour && p3.hour &&
+              p1.hour->resetsAt == 1796998000 && p2.hour->resetsAt == 1796998000 && p3.hour->resetsAt == 1796998000 &&
+              p1.week && p2.week && p3.week && p1.week->resetsAt == 1797584800 && p3.week->resetsAt == 1797584800,
+              "MiniMax explicit end_time/weekly_end_time resetsAt stays identical across polls");
+
+        // Fallback remains_time across 0s, +30s, +60s
+        auto makeRemainsJ = [](int64_t remSec5h, int64_t remSec7d, int pct5h) {
+            return json{
+                {"model_remains", {{
+                    {"model_name", "general"},
+                    {"remains_time", remSec5h * 1000},
+                    {"weekly_remains_time", remSec7d * 1000},
+                    {"current_interval_remaining_percent", pct5h},
+                    {"current_weekly_remaining_percent", 80}
+                }}},
+                {"base_resp", {{"status_code", 0}}}
+            };
+        };
+        MiniMaxState f1, f2, f3;
+        parseMiniMaxRemainsJson(makeRemainsJ(18000, 604800, 15), f1, now);
+        parseMiniMaxRemainsJson(makeRemainsJ(17970, 604770, 15), f2, now + 30);
+        parseMiniMaxRemainsJson(makeRemainsJ(17940, 604740, 12), f3, now + 60);
+        check(f1.hour && f2.hour && f3.hour &&
+              std::abs(f2.hour->resetsAt - f1.hour->resetsAt) <= 60 &&
+              std::abs(f3.hour->resetsAt - f1.hour->resetsAt) <= 60,
+              "MiniMax remains_time fallback stays within <= 60s drift across polls");
+
+        // QuotaHistory + NotificationEngine jitter resilience & same-cycle dedup + real rollover
+        QuotaHistory qh;
+        f1.accountKey = "mmx_p3"; f1.updatedAt = now; f1.error.clear();
+        qh.observeMiniMax(f1, now);
+        MiniMaxState fJitter = f1;
+        fJitter.updatedAt = now + 120;
+        fJitter.hour->resetsAt += 90; // +90s jitter, remaining still 15%
+        qh.observeMiniMax(fJitter, now + 120);
+        const HistorySeries *hist = qh.find("mmx_5h");
+        check(hist != nullptr && hist->points.size() >= 2 && hist->points.front().t == now,
+              "QuotaHistory does not wipe MiniMax series on +-90s resetsAt jitter");
+
+        NotificationEngine ne;
+        Settings ns;
+        ns.mmxEnabled = true; ns.notifyEnabled = true;
+        ns.notifyMmxReset = true;
+        ns.notifyMmxLow5h = true; ns.notifyMmxLow5hThreshold = 20;
+        ns.notifyMmxLow7d = false;
+        MiniMaxState baseOk = f1;
+        baseOk.hour->remaining = 50.0;
+        check(ne.observeMiniMax(baseOk, ns, now).empty(), "MiniMax P3 baseline emits 0 toasts");
+
+        MiniMaxState low1 = baseOk; low1.hour->remaining = 15.0; low1.updatedAt = now + 30;
+        auto tl1 = ne.observeMiniMax(low1, ns, now + 30);
+        MiniMaxState low2 = low1; low2.hour->remaining = 12.0; low2.hour->resetsAt += 90; low2.updatedAt = now + 60;
+        auto tl2 = ne.observeMiniMax(low2, ns, now + 60);
+        check(tl1.size() == 1 && tl2.empty(),
+              "MiniMax low-quota alert fires once per cycle and ignores +-90s jitter");
+
+        MiniMaxState rolled = low2;
+        rolled.hour->remaining = 100.0;
+        rolled.hour->resetsAt = baseOk.hour->resetsAt + 18000;
+        rolled.updatedAt = now + 18000;
+        auto tr1 = ne.observeMiniMax(rolled, ns, now + 18000);
+        auto tr2 = ne.observeMiniMax(rolled, ns, now + 18030);
+        check(tr1.size() == 1 && tr2.empty(),
+              "MiniMax true cross-cycle reset emits exactly 1 toast and deduplicates next poll");
+    }
+
+    // 13. P3: MiMo 7d vs 30d same-day usage + billing consistency
+    {
+        const std::string today = "2026-12-11";
+        const int64_t anchor = parseIsoUtc("2026-12-11T12:00:00Z");
+        // Day A (2026-12-10): usage (1.20 + 0.80 = 2.00) > billing (1.50)
+        // Day B (2026-12-11): usage (0.60) < billing effective (paid 0.40 + gift 0.50 = 0.90)
+        json usageJ = json::parse(R"({
+            "data": [
+                {"date": "2026-12-10", "name": "mimo-v2-pro", "resource_type": "model", "currency": "CNY",
+                 "consumed_amount": "1.20", "input_cache_hit_amount": "0.20", "input_cache_miss_amount": "0.50", "request_count": 12},
+                {"date": "2026-12-10", "name": "mimo-v2-flash", "resource_type": "model", "currency": "CNY",
+                 "consumed_amount": "0.80", "input_cache_hit_amount": "0.10", "input_cache_miss_amount": "0.30", "request_count": 8},
+                {"date": "2026-12-11", "name": "mimo-v2-pro", "resource_type": "model", "currency": "CNY",
+                 "consumed_amount": "0.60", "input_cache_hit_amount": "0.10", "input_cache_miss_amount": "0.25", "request_count": 5}
+            ]
+        })");
+        json billingJ = json::parse(R"({
+            "data": [
+                {"date": "2026-12-10", "original_amount": "2.00", "discount_amount": "0.50", "gift_amount": "0.00", "final_paid_amount": "1.50"},
+                {"date": "2026-12-11", "original_amount": "1.00", "discount_amount": "0.10", "gift_amount": "0.50", "final_paid_amount": "0.40"}
+            ]
+        })");
+
+        MiMoState m7;
+        m7.daily7.resize(7);
+        for (int i = 0; i < 7; ++i) m7.daily7[size_t(i)].date = utcDateString(anchor - int64_t(6 - i) * 86400);
+        parseMiMoUsageDailyJson(m7, usageJ, today);
+        parseMiMoBillingDailyJson(m7, billingJ, anchor);
+
+        MiMo30Data m30;
+        parseMiMo30UsageDailyJson(m30, usageJ, today);
+        parseMiMo30BillingDailyJson(m30, billingJ);
+
+        // 2026-12-10 is daily7[5] and days30[28]; 2026-12-11 is daily7[6] and days30[29]
+        check(m7.daily7[5].date == "2026-12-10" && m30.days[28].date == "2026-12-10" &&
+              m7.daily7[6].date == "2026-12-11" && m30.days[29].date == "2026-12-11" &&
+              m7.daily7[5].consumed == 2 * MoneyScale && m30.days[28].consumed == 2 * MoneyScale &&
+              m7.daily7[6].consumed == int64_t(9) * (MoneyScale / 10) &&
+              m30.days[29].consumed == int64_t(9) * (MoneyScale / 10),
+              "MiMo 7d and 30d daily consumed match on both usage>billing and billing>usage days without double-counting");
+
+        check(m7.modelsByDay[5].size() == 2 && m30.modelsByDay[28].size() == 2 &&
+              m7.modelsByDay[5][0].name == m30.modelsByDay[28][0].name &&
+              m7.modelsByDay[5][0].consumed == m30.modelsByDay[28][0].consumed &&
+              m7.modelsByDay[5][0].cacheHit == m30.modelsByDay[28][0].cacheHit &&
+              m7.modelsByDay[5][0].requests == m30.modelsByDay[28][0].requests,
+              "MiMo 7d and 30d per-day model breakdown match identically");
+    }
+
+    // 14. P3: Stats page short-array (<7 / <30) & cross-currency boundary tests
+    {
+        LocalPlatformStats emptyLocal;
+        DeepSeekState dshEmpty;
+        DeepSeek30Data dsh30Short;
+        dsh30Short.currency = "CNY";
+        for (int i = 0; i < 3; ++i) dsh30Short.days.push_back({L"12/01", 1 * MoneyScale});
+
+        MiMoState mimoShort;
+        mimoShort.daily7.push_back({"2026-12-11", L"今日", 25 * (MoneyScale / 10), 25 * (MoneyScale / 10), 0});
+        MiMo30Data mimo30Short;
+        for (int i = 0; i < 12; ++i) mimo30Short.days.push_back({"2026-12-01", L"12/01", 5 * (MoneyScale / 10), 5 * (MoneyScale / 10), 0});
+
+        StatsDataSnapshot snap;
+        snap.agyStats = &emptyLocal;
+        snap.cdxStats = &emptyLocal;
+        snap.mmxStats = &emptyLocal;
+        snap.dsh = &dshEmpty;
+        snap.dsh30 = &dsh30Short;
+        snap.mimo = &mimoShort;
+        snap.mimo30 = &mimo30Short;
+
+        StatsQuery qShort;
+        qShort.scope = StatsScope::DeepSeek;
+        qShort.rangeDays = 30;
+        qShort.selectedDay = 29; // out of bounds for size 3
+        auto vmShortDs = buildStatsView(qShort, snap);
+        check(vmShortDs.bars.size() == 3 && vmShortDs.clampedSelectedDay == -1,
+              "buildStatsView clamps out-of-range selectedDay safely for short DeepSeek 30d array (<30)");
+
+        qShort.scope = StatsScope::Antigravity;
+        qShort.rangeDays = 7;
+        qShort.selectedDay = 29; // out of bounds for 7d range
+        auto vmEmptyAgy = buildStatsView(qShort, snap);
+        check(vmEmptyAgy.bars.size() == 7 && vmEmptyAgy.clampedSelectedDay == -1,
+              "buildStatsView clamps out-of-range selectedDay on empty AGY stats without crash");
+
+        // Cross-currency Overview: DeepSeek USD ($1.50) + MiMo CNY (¥10.00)
+        DeepSeekState dshUsd;
+        int64_t nowUtc = utcNow();
+        dshUsd.costAt = nowUtc;
+        dshUsd.day = beijingDay(nowUtc);
+        dshUsd.balances.push_back({"USD", 5 * MoneyScale});
+        dshUsd.costs["USD"] = 15 * (MoneyScale / 10);
+        dshUsd.daily7["USD"] = {{L"今日", 15 * (MoneyScale / 10)}};
+        MiMoState mimoCny;
+        mimoCny.currency = "CNY";
+        mimoCny.todayCost = 10 * MoneyScale;
+        mimoCny.daily7 = {{"2026-12-11", L"今日", 10 * MoneyScale, 10 * MoneyScale, 0}};
+        snap.dsh = &dshUsd;
+        snap.mimo = &mimoCny;
+
+        StatsQuery qOv;
+        qOv.scope = StatsScope::Overview;
+        qOv.rangeDays = 7;
+        qOv.overviewTokenMode = false;
+        auto vmCross = buildStatsView(qOv, snap);
+        check(vmCross.mixedCurrency && !vmCross.currencyNote.empty() &&
+              vmCross.kpis[0].value.find(L"$") != std::wstring::npos &&
+              vmCross.kpis[0].value.find(L"¥") != std::wstring::npos &&
+              vmCross.kpis[0].value.find(L"11.50") == std::wstring::npos,
+              "buildStatsView keeps mixed currencies (USD + CNY) separate instead of raw addition");
+
+        // Same-currency Overview: DeepSeek CNY (¥4.20) + MiMo CNY (¥5.80) -> ¥10.00
+        DeepSeekState dshCny;
+        dshCny.costAt = nowUtc;
+        dshCny.day = beijingDay(nowUtc);
+        dshCny.balances.push_back({"CNY", 10 * MoneyScale});
+        dshCny.costs["CNY"] = 42 * (MoneyScale / 10);
+        dshCny.daily7["CNY"] = {{L"今日", 42 * (MoneyScale / 10)}};
+        mimoCny.todayCost = 58 * (MoneyScale / 10);
+        mimoCny.daily7 = {{"2026-12-11", L"今日", 58 * (MoneyScale / 10), 58 * (MoneyScale / 10), 0}};
+        snap.dsh = &dshCny;
+        auto vmSame = buildStatsView(qOv, snap);
+        check(!vmSame.mixedCurrency && vmSame.kpis[0].value == L"¥10.00",
+              "buildStatsView sums same-currency Overview costs accurately");
     }
 
     out << (failed == 0 ? "ALL SELF-TESTS PASSED\n" : "SELF-TESTS FAILED\n");
@@ -516,15 +792,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int) {
                 if (payload.size() >= 512 * 1024) break;
             }
             if (!payload.empty()) {
-                auto dst = aqb::dataDirectory() / L"live-state.json";
-                auto tmp = dst;
-                tmp += L".tmp";
-                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-                if (out) {
-                    out.write(payload.data(), std::streamsize(payload.size()));
-                    out.close();
-                    MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
-                }
+                aqb::atomicWriteUtf8File(aqb::dataDirectory() / L"live-state.json", payload);
             }
         }
         return 0;

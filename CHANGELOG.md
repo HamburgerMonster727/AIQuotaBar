@@ -2,6 +2,24 @@
 
 本项目版本更新记录（采用 `vMAJOR.MINOR` 版本号，每个正式版本均对应一个 Git Tag）。
 
+## [v1.4] - 2026-12-13
+
+### Changed
+- **设置窗口模块化拆分与强类型枚举统一**：
+  - 将原 `settings_window.cpp`（3,000+ 行）拆分为 `settings_window.cpp`（窗口宿主、`layoutPage()` 与事件分发）、`settings_general.cpp`（外观 / 常规 / 通知 / 高级）、`settings_stats.hpp/.cpp`（纯数据聚合 `buildStatsView()` 与统计视图）及 `settings_providers.cpp`（5 平台配置页），共享原语抽至 `settings_internal.hpp`。
+  - 在 `core.hpp` 新增 `enum class Platform`、`enum class StatsScope` 与 `enum class SettingsPage`，替换原分散的 3 套平台数字索引。
+  - 将 MiMo 30 日用量/账单 JSON 解析抽为纯函数 `parseMiMo30UsageDailyJson()` 与 `parseMiMo30BillingDailyJson()`，统一 7 日与 30 日账单不重复累加规则。
+  - `buildStatsView()` 增加短数组（`<7` / `<30`）安全截断与 `selectedDay` 钳位，以及总览视图跨币种（如 USD + CNY）分列展示保护。
+- **版本号与文档同步**：统一更新 `AppVersion`、`User-Agent`、`app.rc`、`app.manifest`（`1.4.0.0`）、`README.md` 与 `CHANGELOG.md` 至 `v1.4`。
+
+### Added
+- **补齐核心自测盲区（`--self-test`）**：
+  - 新增 MiniMax 固定样本 `resetsAt` 稳定性、`±90s` 抖动容错、同周期低额度防重与真实跨周期重置单次通知测试。
+  - 新增 MiMo 7 日与 30 日同日 `usage + billing` 口径一致性测试。
+  - 新增统计页短数组越界保护与跨币种边界测试。
+
+---
+
 ## [v1.3] - 2026-12-11
 
 ### Added
